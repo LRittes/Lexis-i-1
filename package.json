@@ -5,7 +5,7 @@
   "description": "Frontend unit and DOM coverage tests for Lexis i+1",
   "scripts": {
     "test:frontend": "node --test tests/frontend/app.test.js",
-    "test:frontend:cov": "c8 --check-coverage --statements 100 --lines 100 --functions 100 --include=static/app.js --reporter=text --reporter=text-summary node --test tests/frontend/app.test.js"
+    "test:frontend:cov": "c8 --check-coverage --statements 100 --branches 100 --lines 100 --functions 100 --include=static/app.js --reporter=text --reporter=text-summary node --test tests/frontend/app.test.js"
   },
   "devDependencies": {
     "c8": "^10.0.0",

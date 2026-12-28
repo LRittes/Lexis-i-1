@@ -1050,4 +1050,407 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     assert.ok(match, "Expected .inline-spinner spin animation rule in styles.css");
     assert.equal(Number(match[1]), 3, `Expected calm spinner duration 3s, got ${match[1]}s`);
   });
+
+  it("covers remaining helper, UI state, fallback, and edge-case branches to 100%", async () => {
+    const { win, doc, timers, fire, context } = mountApp(
+      {
+        "GET /api/state": () => ({
+          ok: true,
+          status: 200,
+          json: makeAppState({
+            mastered_topics_count: 0,
+            total_topics_count: 0,
+            next_topic_id: "missing_topic",
+            settings: {
+              ai_provider: "gemini",
+              ai_model: "",
+              primary_provider: "gemini",
+              secondary_provider: "openrouter",
+              has_api_key: true,
+              key_preview: "AIza...",
+              ai_enabled: true,
+              providers: {
+                openrouter: { has_api_key: true, key_preview: "sk-o...", model: "" },
+                gemini: { has_api_key: true, key_preview: "AIza...", model: "" },
+              },
+            },
+          }),
+        }),
+        "GET /api/lessons": () => ({
+          ok: true,
+          status: 200,
+          json: {
+            phase_1: [
+              {
+                id: "g01",
+                title: "T1",
+                module: "M1",
+                order: 1,
+                status: "custom_status",
+                best_score: 0,
+                toefl_link: "L",
+                new_vocab: [],
+              },
+            ],
+            phase_2_preview: [],
+          },
+        }),
+        "GET /api/reviews/due": () => ({
+          ok: true,
+          status: 200,
+          json: { cards: [{ item_key: "k1", prompt: "word", answer: "palavra" }] },
+        }),
+        "GET /api/settings": () => ({
+          ok: true,
+          status: 200,
+          json: {
+            ai_provider: "gemini",
+            ai_model: "gemini-2.5-flash",
+            primary_provider: "gemini",
+            secondary_provider: "none",
+            has_api_key: true,
+            key_preview: "AIza...",
+            ai_enabled: true,
+            providers: {
+              openrouter: { has_api_key: true, key_preview: "sk-o...", model: "" },
+              gemini: { has_api_key: true, key_preview: "AIza...", model: "foo/bar" },
+            },
+          },
+        }),
+        "GET /api/settings/key": () => ({ ok: true, status: 200, json: {} }),
+        "POST /api/settings": () => ({
+          ok: true,
+          status: 200,
+          json: {
+            ai_provider: "openrouter",
+            primary_provider: "openrouter",
+            secondary_provider: "none",
+            has_api_key: false,
+            ai_enabled: false,
+            providers: { openrouter: { has_api_key: false }, gemini: { has_api_key: false } },
+          },
+        }),
+        "POST /api/settings/test": () => ({ ok: true, status: 200, json: { valid: true } }),
+        "POST /api/lessons/missing_topic/start": () => ({ ok: true, status: 200, json: { session_id: "ls_m", topic: { id: "missing_topic", title: "T", toefl_link: "L", explanation: "E", toefl_tip: "Tip" }, recycled_labels: [], examples: [], exercises: [{ id: "em1", type: "error_correction", prompt: "P", prompt_hard: "PH", sentence: "She work." }] } }),
+        "POST /api/lessons/missing_topic/extra-i1": () => ({ ok: true, status: 200, json: { sentence: "She reads.", pt_translation: "Ela lê.", source: "openrouter", failover_used: true, analysis: makeAnalysis() } }),
+        "POST /api/sessions/ls_m/answer": () => ({ ok: true, status: 200, json: { is_correct: false, used_hint: false, explanation: "err", correct_answer: "She works." } }),
+        "POST /api/sessions/ls_m/complete": () => ({ ok: true, status: 200, json: { mastered: false, score: 0.2, unassisted_correct: 0, total: 1, raw_correct: 0, hints_used: 0, unlocked_topics: [], promoted_vocab: [] } }),
+        "POST /api/ai-practice/start": () => ({ ok: true, status: 200, json: { session_id: "ai_b", mode: "single_topic", topics: [], meta: { provider: "openrouter", model: "", failover_used: true, failover_reason: "" }, questions: [{ id: "qb1", type: "unknown_type", prompt_pt: "P", sentence: "S." }, { id: "qb2", type: "error_correction", prompt_pt: "", sentence: "" }, { id: "qb3", type: "translate_pt_en", prompt_pt: "Traduza", sentence_pt: "Oi" }] } }),
+        "POST /api/ai-practice/ai_b/answer": () => ({ ok: true, status: 200, json: { is_correct: true, explanation: "ok", correct_answer: "S", source: "gemini", failover_used: true } }),
+        "POST /api/analyze-sentence": () => ({ ok: true, status: 200, json: makeAnalysis() }),
+        "POST /api/vocabulary/toggle": () => ({ ok: true, status: 200, json: { ok: true } }),
+        "GET /api/vocabulary": () => ({
+          ok: true,
+          status: 200,
+          json: {
+            counts: { total: 202, known: 1, learning: 1, unknown: 200 },
+            items: Array.from({ length: 202 }, (_, i) => ({
+              lemma: i === 0 ? "alpha" : i === 1 ? "" : `w${String(i).padStart(3, "0")}`,
+              pt_meaning: i === 0 ? "" : "m",
+              cefr: i === 0 ? "" : i === 1 ? "Z9" : "A1",
+              status: i === 0 ? "learning" : "unknown",
+            })),
+          },
+        }),
+        "POST /api/diagnostic/submit": () => ({ ok: false, status: 500, json: { message: "Msg only" } }),
+        "POST /api/reset": () => ({ ok: false, status: 500, json: {} }),
+      },
+      { confirm: () => false }
+    );
+    await flushPromises();
+
+    // Direct helper branches
+    vm.runInContext(`
+      formatProviderLabel("custom");
+      formatProviderLabel("");
+      getActiveAIMethodInfo({ ai_enabled: true, primary_provider: "gemini", secondary_provider: "openrouter", providers: { gemini: { has_api_key: true, model: "" }, openrouter: { has_api_key: true, model: "" } }, ai_model: "" });
+      getActiveAIMethodInfo({ ai_enabled: true, primary_provider: "openrouter", secondary_provider: "gemini", providers: { openrouter: { has_api_key: false }, gemini: { has_api_key: true } } });
+      getActiveAIMethodInfo({ ai_enabled: true, primary_provider: "openrouter", secondary_provider: "none", has_api_key: true, providers: null });
+      getActiveAIMethodInfo({ ai_enabled: true, primary_provider: "openrouter", secondary_provider: "none", has_api_key: false });
+      formatGenerationResultMethod(null);
+      formatGenerationResultMethod({});
+      formatGenerationResultMethod({ provider: "openrouter", model: "", failover_used: true });
+      formatSubmittedCompleteWord(null, null);
+      formatSubmittedCompleteWord("pre", "");
+      formatSubmittedCompleteWord("pre", "prefix");
+      getItemDifficulty({ difficulties: { a: "easy" } }, "a");
+      getDisplayPrompt({ prompt_pt: "P" }, "hard", "prompt_pt");
+      getDisplayPrompt({}, "hard", "prompt_pt");
+      getDisplayPrompt({}, "easy", "prompt_pt");
+      renderGenerationStatusHtml({ ai_enabled: true, primary_provider: "openrouter", secondary_provider: "none", has_api_key: true, providers: {} }, 0, 1);
+      esc(null);
+      composeFullErrorText(null, null);
+      composeFullErrorText("abc", "b");
+      formatErrorPreview(null, 10);
+      formatErrorPreview("short", 10);
+      openErrorModal({ title: "T", message: null });
+      closeErrorModal();
+      closeErrorModal();
+      lastErrorModalText = "";
+      document.getElementById("error-modal-copy").click();
+      openErrorModal({ title: "T", message: "M" });
+      document.getElementById("error-modal-backdrop").dispatchEvent(new window.Event("click", { bubbles: true }));
+      openErrorModal({ title: "T", message: "M" });
+      document.getElementById("error-modal-body").dispatchEvent(new window.Event("click", { bubbles: true }));
+      closeErrorModal();
+      renderInlineError(document.getElementById("toast"), { heading: "", message: "x", detail: "x" });
+      showToast(null);
+      showErrorToast("str error");
+      showErrorToast(null);
+      showErrorToast(new Error("e"), { detail: "d" });
+      const prevApp = state.appState; state.appState = null; updateHeaderMeta(); state.appState = prevApp;
+      renderAnnotatedTokens(null);
+      renderAnnotatedTokens({ tokens: [{ is_word: true, text: "Run", lemma: "", is_known: true, is_i_plus_1: false, is_proper_noun: false }] });
+      openPopoverForToken(document.createElement("span"));
+      const knownTok = document.createElement("span");
+      knownTok.setAttribute("data-word-lemma", "go");
+      knownTok.setAttribute("data-word-status", "known");
+      knownTok.setAttribute("data-proper", "0");
+      openPopoverForToken(knownTok);
+      state.activeLesson = null;
+      reannotateActiveLessonSentences();
+      state.popoverTarget = null;
+      document.getElementById("pop-toggle-btn").click();
+      sortVocabItems([{ lemma: "", cefr: "" }, { lemma: "b", cefr: "Z9" }, { lemma: "a", cefr: "" }], "cefr", "asc");
+      sortVocabItems([{ lemma: "b", pt_meaning: "" }, { lemma: "", pt_meaning: "" }], "pt_meaning", "asc");
+      state.activeAIPractice = null; renderAIPracticeView();
+      state.activeLesson = null; renderLessonView();
+      state.lessonsData = null; renderCurriculumView();
+      const prevSt = state.appState; state.appState = null; renderVocabularyView(); state.appState = prevSt;
+      state.savedKeys = null; renderSettingsView();
+      state.view = "other";
+    `, context);
+
+    // Toast mouse/focus events with no active timer
+    const toast = doc.getElementById("toast");
+    vm.runInContext("hideToast()", context);
+    fire(toast, "mouseenter");
+    fire(toast, "mouseleave");
+    fire(toast, "focusin");
+    fire(toast, "focusout");
+    vm.runInContext('showToast("err", { isError: true, detail: "err" })', context);
+    assert.equal(toast.querySelector(".toast-more-btn"), null);
+    vm.runInContext("hideToast()", context);
+
+    // API error fallback branches: message field vs HTTP status
+    await assert.rejects(() => vm.runInContext('api("/api/diagnostic/submit", { method: "POST" })', context), /Msg only/);
+    await assert.rejects(() => vm.runInContext('api("/api/reset", { method: "POST" })', context), /Erro HTTP 500/);
+
+    // Today view: empty quick analyze + count/diff invalid fallback + review without context_sentence
+    await vm.runInContext('navigate("today")', context);
+    await flushPromises();
+    doc.getElementById("quick-analyze-input").value = "   ";
+    doc.getElementById("quick-analyze-btn").click();
+    const countSel = doc.getElementById("ai-practice-count-select");
+    countSel.value = "";
+    fire(countSel, "change");
+    vm.runInContext('state.practiceDifficulty = "easy"; renderTodayView();', context);
+    assert.equal(doc.getElementById("ai-practice-difficulty-select").value, "easy");
+    await vm.runInContext('startAIPractice(null, null)', context);
+    await flushPromises();
+    // AI practice q1 unknown_type + failover toast + toggle difficulty with empty P.difficulties/P.drafts
+    vm.runInContext('state.activeAIPractice.difficulties = null; state.activeAIPractice.drafts = null; renderAIPracticeView();', context);
+    doc.querySelector('[data-set-difficulty="hard"]').click();
+    doc.getElementById("submit-ai-btn").click();
+    await flushPromises();
+    doc.getElementById("next-ai-btn").click();
+    // q2 error_correction with empty sentence/prompt
+    doc.getElementById("submit-ai-btn").click();
+    await flushPromises();
+    doc.getElementById("next-ai-btn").click();
+    // q3 translate_pt_en answered view
+    doc.getElementById("submit-ai-btn").click();
+    await flushPromises();
+    // Summary view with easy difficulty + empty summary count select
+    vm.runInContext('state.activeAIPractice.summary = { total: 1, correct_count: 1, score: 1, srs_added_count: 0, streak_days: 1, error_tags: [] }; state.practiceDifficulty = "easy"; renderAIPracticeView();', context);
+    const scs = doc.getElementById("ai-practice-summary-count-select");
+    scs.value = "";
+    fire(scs, "change");
+    const sds = doc.getElementById("ai-practice-summary-difficulty-select");
+    sds.value = "hard";
+    fire(sds, "change");
+    // startAIPractice while on unrelated view (e.g., curriculum)
+    vm.runInContext('state.view = "curriculum";', context);
+    await vm.runInContext('startAIPractice(null, 5)', context);
+    await flushPromises();
+
+    // Lesson: openrouter extra-i1 + error_correction + non-mastered summary + retry
+    await vm.runInContext('startLesson("missing_topic")', context);
+    await flushPromises();
+    doc.getElementById("extra-i1-btn").click();
+    await flushPromises();
+    assert.match(doc.body.textContent, /OpenRouter validado i\+1/);
+    vm.runInContext('state.activeLesson.difficulties = null; state.activeLesson.drafts = null; renderLessonView();', context);
+    doc.querySelector('[data-lesson-difficulty="easy"]').click();
+    doc.getElementById("submit-ex-btn").click();
+    await flushPromises();
+    doc.getElementById("complete-lesson-btn").click();
+    await flushPromises();
+    assert.match(doc.body.textContent, /Revisão necessária/);
+    doc.getElementById("lesson-retry-btn").click();
+    await flushPromises();
+
+    // Curriculum with custom status
+    await vm.runInContext('navigate("curriculum")', context);
+    await flushPromises();
+    assert.match(doc.body.textContent, /custom_status/);
+
+    // Vocabulary with >200 items, learning filter, unknown filter, asc->desc toggle
+    vm.runInContext('state.vocabFilter = "learning"; state.vocabSortBy = "lemma"; state.vocabSortDir = "desc";', context);
+    await vm.runInContext('navigate("vocabulary")', context);
+    await flushPromises();
+    assert.match(doc.body.textContent, /Exibindo 200 de 202/);
+    doc.querySelector('[data-vocab-sort="lemma"]').click();
+    await flushPromises();
+    vm.runInContext('state.vocabFilter = "unknown"; renderVocabularyView();', context);
+    assert.equal(doc.getElementById("vf-unknown").checked, true);
+
+    // Diagnostic builder fallback when diagnosticBuilders entry is missing
+    vm.runInContext('state.diagnosticQuestions = [{ id: "dx", type: "sentence_order", toefl_link: "G", prompt_pt: "P", tokens: ["a"] }]; state.diagnosticBuilders = {}; state.diagnosticResult = null; renderDiagnosticView();', context);
+    assert.ok(doc.querySelector('[data-diag-zone="dx"]'));
+
+    // Settings with gemini primary + secondary=none + saved empty keys + confirm=false on reset + openrouter/gemini test errors
+    await vm.runInContext('navigate("settings")', context);
+    await flushPromises();
+    const prim = doc.getElementById("primary-provider-select");
+    const sec = doc.getElementById("secondary-provider-select");
+    prim.value = "gemini";
+    sec.value = "gemini";
+    fire(prim, "change");
+    prim.value = "openrouter";
+    sec.value = "openrouter";
+    fire(prim, "change");
+    // Radio switch to openrouter with empty model
+    doc.getElementById("ai-model-input").value = "";
+    doc.getElementById("prov-openrouter").checked = true;
+    fire(doc.getElementById("prov-openrouter"), "change");
+    // Radio switch back to gemini with empty model
+    doc.getElementById("ai-model-input").value = "";
+    doc.getElementById("prov-gemini").checked = true;
+    fire(doc.getElementById("prov-gemini"), "change");
+    // Valid key test with no message
+    doc.getElementById("ai-model-input").value = "";
+    doc.getElementById("test-key-btn").click();
+    await flushPromises();
+    assert.match(doc.getElementById("test-key-result").textContent, /Chave válida/);
+    // Invalid key test without provider/model/status_code/message/detail
+    const origFetch = win.fetch;
+    context.fetch = win.fetch = async (url, opts) => {
+      if (String(url) === "/api/settings/test") {
+        return { ok: false, status: 400, json: async () => ({ valid: false, error: "Only error" }) };
+      }
+      return origFetch(url, opts);
+    };
+    doc.getElementById("test-key-btn").click();
+    await flushPromises();
+    assert.match(doc.getElementById("test-key-result").textContent, /Only error/);
+    context.fetch = win.fetch = async (url, opts) => {
+      if (String(url) === "/api/settings/test") {
+        return { ok: false, status: 400, json: async () => ({ valid: false, provider: "gemini" }) };
+      }
+      return origFetch(url, opts);
+    };
+    doc.getElementById("test-key-btn").click();
+    await flushPromises();
+    assert.match(doc.getElementById("test-key-result").textContent, /Não foi possível validar a chave/);
+    // Network error with empty message on gemini
+    context.fetch = win.fetch = async (url, opts) => {
+      if (String(url) === "/api/settings/test") {
+        throw new Error("");
+      }
+      return origFetch(url, opts);
+    };
+    doc.getElementById("test-key-btn").click();
+    await flushPromises();
+    assert.match(doc.getElementById("test-key-result").textContent, /Erro de conexão ao validar a chave/);
+    context.fetch = win.fetch = origFetch;
+    // Submit settings with empty model + clear key + reset cancelled (confirm=false)
+    doc.getElementById("ai-model-input").value = "";
+    fire(doc.getElementById("settings-form"), "submit");
+    await flushPromises();
+    doc.getElementById("clear-key-btn").click();
+    await flushPromises();
+    doc.getElementById("reset-all-btn").click();
+    await flushPromises();
+
+    // Cover settings role="salva" (neither primary nor secondary)
+    vm.runInContext(`
+      state.settings = {
+        ai_provider: "openrouter", primary_provider: "openrouter", secondary_provider: "none",
+        ai_enabled: false, has_api_key: false,
+        providers: { openrouter: { has_api_key: true, key_preview: "sk", model: "m" }, gemini: { has_api_key: true, key_preview: "AI", model: "gemini-2.5-flash" } }
+      };
+      renderSettingsView();
+      document.getElementById("prov-gemini").checked = true;
+      document.getElementById("prov-gemini").dispatchEvent(new window.Event("change", { bubbles: true }));
+    `, context);
+    assert.match(doc.getElementById("ai-key-label").textContent, /salva/);
+
+    // Cover final 13 branches for 100% branch coverage
+    vm.runInContext(`
+      getActiveAIMethodInfo({ ai_enabled: true, primary_provider: "openrouter", secondary_provider: "gemini", providers: { openrouter: { has_api_key: true, model: "m" } } });
+      renderInlineError(document.getElementById("toast"), { message: "", detail: "d" });
+      showToast("", { isError: true, detail: "d" });
+      hideToast();
+      sortVocabItems([{ lemma: "", cefr: "A1" }, { lemma: "", cefr: "A1" }], "cefr", "asc");
+      sortVocabItems([{ lemma: "", pt_meaning: "" }, { lemma: "", pt_meaning: "" }], "pt_meaning", "asc");
+      const prevLd = state.lessonsData; state.lessonsData = null; renderTodayView(); state.lessonsData = prevLd;
+      state.settings = {
+        ai_provider: "gemini", primary_provider: "gemini", secondary_provider: "openrouter",
+        ai_enabled: true, has_api_key: true,
+        providers: { openrouter: { has_api_key: true, key_preview: "sk", model: "m" }, gemini: { has_api_key: true, key_preview: "AI", model: "gemini-2.5-flash" } }
+      };
+      renderSettingsView();
+    `, context);
+    // Clear key while activeProvider === "gemini" and while activeProvider === "openrouter"
+    doc.getElementById("clear-key-btn").click();
+    await flushPromises();
+    vm.runInContext('renderSettingsView();', context);
+    doc.getElementById("prov-openrouter").checked = true;
+    fire(doc.getElementById("prov-openrouter"), "change");
+    doc.getElementById("clear-key-btn").click();
+    await flushPromises();
+    // Lesson difficulty toggle back to hard
+    await vm.runInContext('startLesson("missing_topic")', context);
+    await flushPromises();
+    doc.querySelector('[data-lesson-difficulty="hard"]').click();
+    // Popover toggle known -> unknown and unknown -> known succeeding
+    vm.runInContext('state.popoverTarget = { lemma: "book", isKnown: true }; state.view = "today";', context);
+    doc.getElementById("pop-toggle-btn").click();
+    await flushPromises();
+    vm.runInContext('state.popoverTarget = { lemma: "reliable", isKnown: false }; state.view = "today";', context);
+    doc.getElementById("pop-toggle-btn").click();
+    await flushPromises();
+    // startAIPractice with aiPracticeCount=0 and failing on today, curriculum, ai_practice (summary null & summary truthy)
+    const origFetch2 = win.fetch;
+    context.fetch = win.fetch = async (url, opts) => {
+      if (String(url) === "/api/ai-practice/start") {
+        return { ok: false, status: 500, json: async () => ({ error: "boom" }) };
+      }
+      return origFetch2(url, opts);
+    };
+    vm.runInContext('state.aiPracticeCount = 0; state.view = "today";', context);
+    await vm.runInContext('startAIPractice(null, null)', context);
+    await flushPromises();
+    vm.runInContext('state.aiPracticeCount = 0; state.view = "curriculum";', context);
+    await vm.runInContext('startAIPractice(null, null)', context);
+    await flushPromises();
+    vm.runInContext('state.view = "ai_practice"; state.activeAIPractice = { summary: null, questions: [{ id: "q1", type: "fill_blank", prompt_pt: "P", sentence: "S" }], currentIndex: 0, responses: {} };', context);
+    await vm.runInContext('startAIPractice(null, 5)', context);
+    await flushPromises();
+    vm.runInContext('state.view = "ai_practice"; state.activeAIPractice = { summary: { total: 1, correct_count: 1, score: 1, srs_added_count: 0, streak_days: 1, error_tags: [] }, questions: [], responses: {}, meta: { provider: "openrouter", model: "m" } };', context);
+    await vm.runInContext('startAIPractice(null, 5)', context);
+    await flushPromises();
+    context.fetch = win.fetch = origFetch2;
+
+    // Boot error with empty message/detail/status
+    const bootEmpty = mountApp({
+      "GET /api/state": () => {
+        throw new Error("");
+      },
+    });
+    await flushPromises();
+    assert.match(bootEmpty.doc.body.textContent, /Falha ao carregar o aplicativo/);
+    timers.runAll();
+  });
 });
