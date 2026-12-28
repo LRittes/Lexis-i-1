@@ -34,7 +34,8 @@ Aplicativo web local progressivo de inglês (**A2 → B2**) focado no **TOEFL iB
 ### 5. Modo Híbrido com IA (OpenRouter + Gemini)
 - **Cliente multi-provedor (`tutor/ai_client.py`)**:
   - **OpenRouter** como padrão (`https://openrouter.ai/api/v1/chat/completions`, modelo padrão `google/gemini-2.0-flash-001`, autenticação Bearer e parse seguro de JSON com ou sem cercas markdown).
-  - **Gemini direto** mantido como alternativa retrocompatível.
+  - **Gemini direto** (`gemini-2.5-flash` por padrão) com modelo e chave independentes.
+  - **Failover automático (`FailoverAIClient`)**: escolha de chave primária e secundária nas Configurações; se a primária atingir limite (`429`, `402`), erro de autenticação ou indisponibilidade, a secundária assume automaticamente.
 - **Prática com IA — 10 questões (`tutor/ai_practice.py`)**:
   - Disponível diretamente na tela **Hoje**, com filtro opcional por tópico ou *Mix inteligente* (tópicos dominados + tópico atual + erros recentes).
   - Geração em lote de 10 questões misturando 5 formatos: `fill_blank`, `translate_pt_en` (PT → EN), `error_correction`, `sentence_order` e `complete_word` (arquitetura já reservada para `audio_dictation` futuro).
