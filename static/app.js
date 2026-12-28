@@ -23,6 +23,7 @@ const state = {
   vocabSortDir: "asc",
   vocabItems: [],
   settings: null,
+  savedKeys: { openrouter: "", gemini: "" },
   popoverTarget: null,
 };
 
@@ -264,7 +265,16 @@ async function navigate(view) {
 
   if (view === "settings") {
     await refreshCoreState();
-    state.settings = await api("/api/settings");
+    const [settingsData, orKeyData, gemKeyData] = await Promise.all([
+      api("/api/settings"),
+      api("/api/settings/key?provider=openrouter"),
+      api("/api/settings/key?provider=gemini"),
+    ]);
+    state.settings = settingsData;
+    state.savedKeys = {
+      openrouter: orKeyData.api_key || "",
+      gemini: gemKeyData.api_key || "",
+    };
     renderSettingsView();
   }
 }
@@ -672,6 +682,9 @@ async function startAIPractice(topicId = null) {
     state.builderSelected = [];
     state.view = "ai_practice";
     updateHeaderMeta();
+    if (data.meta?.failover_used) {
+      showToast(`Chave primária atingiu limite. Usando ${data.meta.provider === "gemini" ? "Gemini" : "OpenRouter"} automaticamente.`);
+    }
     renderAIPracticeView();
   } catch (err) {
     showToast(err.message);
@@ -868,6 +881,9 @@ function renderAIPracticeView() {
           body: JSON.stringify({ question_id: q.id, answer }),
         });
         P.responses[q.id] = { ...result, submitted: answer || "(em branco)" };
+        if (result.failover_used) {
+          showToast(`Chave primária atingiu limite. Corrigido via ${result.source === "gemini" ? "Gemini" : "OpenRouter"}.`);
+        }
         renderAIPracticeView();
       } catch (err) {
         btn.disabled = false;
@@ -1076,6 +1092,9 @@ function renderLessonView() {
     try {
       const extra = await api(`/api/lessons/${L.topic.id}/extra-i1`, { method: "POST" });
       state.extraExample = extra;
+      if (extra.failover_used) {
+        showToast(`Chave primária atingiu limite. Gerado via ${extra.source === "gemini" ? "Gemini" : "OpenRouter"}.`);
+      }
       renderLessonView();
     } catch (err) {
       showToast(err.message);
@@ -1342,27 +1361,85 @@ function renderVocabularyView() {
   });
 }
 
+const EYE_OPEN_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const EYE_OFF_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>`;
+
 function renderSettingsView() {
   const cfg = state.settings || {
     ai_provider: "openrouter",
     ai_model: "google/gemini-2.0-flash-001",
+    primary_provider: "openrouter",
+    secondary_provider: "gemini",
     has_api_key: false,
     key_preview: "",
     ai_enabled: false,
+    providers: {
+      openrouter: { has_api_key: false, key_preview: "", model: "google/gemini-2.0-flash-001" },
+      gemini: { has_api_key: false, key_preview: "", model: "gemini-2.5-flash" },
+    },
   };
-  const provider = cfg.ai_provider === "gemini" ? "gemini" : "openrouter";
-  const isOpenRouter = provider === "openrouter";
+  const providersInfo = cfg.providers || {
+    openrouter: { has_api_key: false, key_preview: "", model: "google/gemini-2.0-flash-001" },
+    gemini: { has_api_key: false, key_preview: "", model: "gemini-2.5-flash" },
+  };
+  const savedPrimary = cfg.primary_provider === "gemini" ? "gemini" : "openrouter";
+  const savedSecondary =
+    cfg.secondary_provider === "openrouter" || cfg.secondary_provider === "gemini"
+      ? cfg.secondary_provider
+      : "none";
+  const defaultModels = {
+    openrouter: "google/gemini-2.0-flash-001",
+    gemini: "gemini-2.5-flash",
+  };
+  const providerModels = {
+    openrouter: providersInfo.openrouter?.model || defaultModels.openrouter,
+    gemini:
+      providersInfo.gemini?.model && !String(providersInfo.gemini.model).includes("/")
+        ? providersInfo.gemini.model
+        : defaultModels.gemini,
+  };
+  const savedKeys = state.savedKeys || { openrouter: "", gemini: "" };
+  const isOpenRouter = savedPrimary === "openrouter";
+  const getSavedSuffix = (prov) => {
+    const info = providersInfo[prov];
+    if (!info || !info.has_api_key) return "(não configurada)";
+    const role = savedPrimary === prov ? "primária" : savedSecondary === prov ? "secundária" : "salva";
+    return `(${role}: ${info.key_preview})`;
+  };
+  const getStatusText = (prov) => {
+    const info = providersInfo[prov];
+    const label = prov === "openrouter" ? "OpenRouter" : "Gemini";
+    return info?.has_api_key ? `${label}: configurada (${info.key_preview})` : `${label}: não configurada`;
+  };
+
   rootEl.innerHTML = `
     <div class="page-header">
       <h1>Configurações</h1>
-      <p class="muted">O motor determinístico i+1 funciona totalmente offline. A chave de IA (OpenRouter ou Gemini) é opcional e usada apenas para exemplos extras e correção escrita B2.</p>
+      <p class="muted">Configure uma ou ambas as chaves de IA. Se a chave primária atingir o limite (429 ou falta de crédito), a secundária assume automaticamente.</p>
     </div>
 
     <section class="panel">
       <h2>Modo híbrido com IA</h2>
       <form id="settings-form">
         <div class="settings-field">
-          <label>Provedor</label>
+          <label for="primary-provider-select">Chave primária</label>
+          <select id="primary-provider-select">
+            <option value="openrouter" ${savedPrimary === "openrouter" ? "selected" : ""}>OpenRouter</option>
+            <option value="gemini" ${savedPrimary === "gemini" ? "selected" : ""}>Gemini direto</option>
+          </select>
+        </div>
+        <div class="settings-field">
+          <label for="secondary-provider-select">Chave secundária (fallback automático ao atingir limite)</label>
+          <select id="secondary-provider-select">
+            <option value="gemini" ${savedSecondary === "gemini" ? "selected" : ""}>Gemini direto</option>
+            <option value="openrouter" ${savedSecondary === "openrouter" ? "selected" : ""}>OpenRouter</option>
+            <option value="none" ${savedSecondary === "none" ? "selected" : ""}>Desativada (somente primária)</option>
+          </select>
+        </div>
+        <p class="small muted" style="margin-bottom:1rem;">${esc(getStatusText("openrouter"))} | ${esc(getStatusText("gemini"))}</p>
+        <hr class="divider">
+        <div class="settings-field">
+          <label>Editar e testar chave do provedor</label>
           <div class="segmented" role="radiogroup" aria-label="Provedor de IA">
             <input type="radio" name="ai_provider" id="prov-openrouter" value="openrouter" ${isOpenRouter ? "checked" : ""}>
             <label for="prov-openrouter">OpenRouter</label>
@@ -1370,13 +1447,16 @@ function renderSettingsView() {
             <label for="prov-gemini">Gemini direto</label>
           </div>
         </div>
-        <div class="settings-field" id="openrouter-model-field" ${isOpenRouter ? "" : "hidden"}>
-          <label for="ai-model-input">Modelo (OpenRouter)</label>
-          <input type="text" id="ai-model-input" value="${esc(cfg.ai_model || "google/gemini-2.0-flash-001")}" placeholder="Ex.: google/gemini-2.0-flash-001 ou openai/gpt-4o-mini">
+        <div class="settings-field" id="ai-model-field">
+          <label for="ai-model-input" id="ai-model-label">Modelo (${isOpenRouter ? "OpenRouter" : "Gemini"})</label>
+          <input type="text" id="ai-model-input" value="${esc(providerModels[savedPrimary])}" placeholder="${isOpenRouter ? "Ex.: google/gemini-2.0-flash-001 ou openai/gpt-4o-mini" : "Ex.: gemini-2.5-flash"}">
         </div>
         <div class="settings-field">
-          <label for="ai-key-input" id="ai-key-label">Chave da API ${isOpenRouter ? "OpenRouter" : "Gemini"} ${cfg.has_api_key ? `(salva: ${esc(cfg.key_preview)})` : "(não configurada)"}</label>
-          <input type="password" id="ai-key-input" placeholder="${isOpenRouter ? "sk-or-v1-..." : "Cole uma nova chave ou deixe em branco para manter"}">
+          <label for="ai-key-input" id="ai-key-label">Chave da API ${isOpenRouter ? "OpenRouter" : "Gemini"} ${esc(getSavedSuffix(savedPrimary))}</label>
+          <div class="password-wrap">
+            <input type="password" id="ai-key-input" value="${esc(savedKeys[savedPrimary] || "")}" placeholder="${isOpenRouter ? "sk-or-v1-..." : "AIza..."}" autocomplete="off">
+            <button type="button" class="eye-toggle-btn" id="toggle-key-visibility" aria-label="Mostrar chave" aria-pressed="false" title="Mostrar chave">${EYE_OPEN_SVG}</button>
+          </div>
         </div>
         <label class="checkbox-row">
           <input type="checkbox" id="ai-enabled-check" ${cfg.ai_enabled ? "checked" : ""}>
@@ -1385,7 +1465,7 @@ function renderSettingsView() {
         <div class="action-row">
           <button type="submit" class="btn-primary">Salvar configurações</button>
           <button type="button" class="btn-secondary" id="test-key-btn">Testar chave</button>
-          ${cfg.has_api_key ? `<button type="button" class="btn-secondary" id="clear-key-btn">Remover chave</button>` : ""}
+          <button type="button" class="btn-secondary" id="clear-key-btn" ${providersInfo[savedPrimary]?.has_api_key ? "" : "hidden"}>Remover chave desta aba</button>
         </div>
         <div id="test-key-result" hidden></div>
       </form>
@@ -1401,35 +1481,80 @@ function renderSettingsView() {
       </div>
     </section>`;
 
-  const modelField = document.getElementById("openrouter-model-field");
+  const primarySel = document.getElementById("primary-provider-select");
+  const secondarySel = document.getElementById("secondary-provider-select");
+  const modelLabel = document.getElementById("ai-model-label");
   const modelInput = document.getElementById("ai-model-input");
   const keyLabel = document.getElementById("ai-key-label");
   const keyInput = document.getElementById("ai-key-input");
+  const eyeBtn = document.getElementById("toggle-key-visibility");
+  const clearBtn = document.getElementById("clear-key-btn");
   const testResultEl = document.getElementById("test-key-result");
   const testKeyBtn = document.getElementById("test-key-btn");
-  const savedSuffix = cfg.has_api_key ? `(salva: ${cfg.key_preview})` : "(não configurada)";
+  let activeProvider = savedPrimary;
+  const draftKeys = { openrouter: savedKeys.openrouter || "", gemini: savedKeys.gemini || "" };
+
+  const setKeyVisible = (visible) => {
+    keyInput.type = visible ? "text" : "password";
+    eyeBtn.innerHTML = visible ? EYE_OFF_SVG : EYE_OPEN_SVG;
+    eyeBtn.setAttribute("aria-label", visible ? "Ocultar chave" : "Mostrar chave");
+    eyeBtn.setAttribute("aria-pressed", visible ? "true" : "false");
+    eyeBtn.setAttribute("title", visible ? "Ocultar chave" : "Mostrar chave");
+  };
+
+  eyeBtn.addEventListener("click", () => {
+    setKeyVisible(keyInput.type === "password");
+  });
 
   const clearTestResult = () => {
     testResultEl.hidden = true;
     testResultEl.innerHTML = "";
   };
 
+  primarySel.addEventListener("change", () => {
+    if (secondarySel.value === primarySel.value) {
+      secondarySel.value = primarySel.value === "openrouter" ? "gemini" : "openrouter";
+    }
+  });
+
+  secondarySel.addEventListener("change", () => {
+    if (secondarySel.value === primarySel.value) {
+      secondarySel.value = "none";
+    }
+  });
+
   rootEl.querySelectorAll('input[name="ai_provider"]').forEach((radio) => {
     radio.addEventListener("change", () => {
-      const orSelected = radio.value === "openrouter";
-      modelField.hidden = !orSelected;
-      keyLabel.textContent = `Chave da API ${orSelected ? "OpenRouter" : "Gemini"} ${savedSuffix}`;
-      keyInput.placeholder = orSelected ? "sk-or-v1-..." : "Cole uma nova chave ou deixe em branco para manter";
+      providerModels[activeProvider] = modelInput.value.trim() || defaultModels[activeProvider];
+      draftKeys[activeProvider] = keyInput.value.trim();
+      activeProvider = radio.value === "gemini" ? "gemini" : "openrouter";
+      const orSelected = activeProvider === "openrouter";
+      modelLabel.textContent = `Modelo (${orSelected ? "OpenRouter" : "Gemini"})`;
+      modelInput.value = providerModels[activeProvider];
+      modelInput.placeholder = orSelected
+        ? "Ex.: google/gemini-2.0-flash-001 ou openai/gpt-4o-mini"
+        : "Ex.: gemini-2.5-flash";
+      keyLabel.textContent = `Chave da API ${orSelected ? "OpenRouter" : "Gemini"} ${getSavedSuffix(activeProvider)}`;
+      keyInput.value = draftKeys[activeProvider];
+      keyInput.placeholder = orSelected ? "sk-or-v1-..." : "AIza...";
+      clearBtn.hidden = !providersInfo[activeProvider]?.has_api_key;
+      setKeyVisible(false);
       clearTestResult();
     });
   });
 
-  keyInput.addEventListener("input", clearTestResult);
-  if (modelInput) modelInput.addEventListener("input", clearTestResult);
+  keyInput.addEventListener("input", () => {
+    draftKeys[activeProvider] = keyInput.value.trim();
+    clearTestResult();
+  });
+  modelInput.addEventListener("input", () => {
+    providerModels[activeProvider] = modelInput.value.trim();
+    clearTestResult();
+  });
 
   testKeyBtn.addEventListener("click", async () => {
-    const selectedProvider = rootEl.querySelector('input[name="ai_provider"]:checked')?.value || "openrouter";
-    const modelVal = modelInput?.value.trim() || "google/gemini-2.0-flash-001";
+    const selectedProvider = activeProvider;
+    const modelVal = modelInput.value.trim() || defaultModels[selectedProvider];
     const keyVal = keyInput.value.trim();
 
     testKeyBtn.disabled = true;
@@ -1461,32 +1586,48 @@ function renderSettingsView() {
 
   document.getElementById("settings-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    const selectedProvider = rootEl.querySelector('input[name="ai_provider"]:checked')?.value || "openrouter";
-    const modelVal = document.getElementById("ai-model-input")?.value.trim() || "google/gemini-2.0-flash-001";
-    const keyVal = keyInput.value.trim();
+    providerModels[activeProvider] = modelInput.value.trim() || defaultModels[activeProvider];
+    draftKeys[activeProvider] = keyInput.value.trim();
     const aiEnabled = document.getElementById("ai-enabled-check").checked;
     const body = {
-      ai_provider: selectedProvider,
-      ai_model: modelVal,
+      primary_provider: primarySel.value,
+      secondary_provider: secondarySel.value,
+      openrouter_model: providerModels.openrouter,
+      gemini_model: providerModels.gemini,
       ai_enabled: aiEnabled,
     };
-    if (keyVal) body.api_key = keyVal;
+    if (draftKeys.openrouter) body.openrouter_api_key = draftKeys.openrouter;
+    if (draftKeys.gemini) body.gemini_direct_api_key = draftKeys.gemini;
+
     state.settings = await api("/api/settings", { method: "POST", body: JSON.stringify(body) });
+    const [orKeyData, gemKeyData] = await Promise.all([
+      api("/api/settings/key?provider=openrouter"),
+      api("/api/settings/key?provider=gemini"),
+    ]);
+    state.savedKeys = {
+      openrouter: orKeyData.api_key || "",
+      gemini: gemKeyData.api_key || "",
+    };
     showToast("Configurações salvas.");
     renderSettingsView();
   });
 
-  const clearBtn = document.getElementById("clear-key-btn");
-  if (clearBtn) {
-    clearBtn.addEventListener("click", async () => {
-      state.settings = await api("/api/settings", {
-        method: "POST",
-        body: JSON.stringify({ clear_api_key: true, ai_enabled: false }),
-      });
-      showToast("Chave removida.");
-      renderSettingsView();
+  clearBtn.addEventListener("click", async () => {
+    state.settings = await api("/api/settings", {
+      method: "POST",
+      body: JSON.stringify({ clear_api_key: true, clear_provider: activeProvider }),
     });
-  }
+    const [orKeyData, gemKeyData] = await Promise.all([
+      api("/api/settings/key?provider=openrouter"),
+      api("/api/settings/key?provider=gemini"),
+    ]);
+    state.savedKeys = {
+      openrouter: orKeyData.api_key || "",
+      gemini: gemKeyData.api_key || "",
+    };
+    showToast(`Chave de ${activeProvider === "openrouter" ? "OpenRouter" : "Gemini"} removida.`);
+    renderSettingsView();
+  });
 
   document.getElementById("export-btn").addEventListener("click", async () => {
     const data = await api("/api/export");
