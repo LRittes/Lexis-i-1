@@ -7,7 +7,9 @@ Aplicativo web local progressivo de inglês (**A2 → B2**) focado no **TOEFL iB
 ### 1. Arquitetura e Stack
 - **Backend**: Python 3.10 + Flask 3.1 + SQLite3 (`data/lexis.db`) + `httpx`, sem dependências externas além das já instaladas.
 - **Frontend**: SPA em HTML5, CSS3 e JavaScript ES6 (`templates/index.html`, `static/styles.css`, `static/app.js`), com visual editorial limpo, responsivo e suporte a `prefers-reduced-motion`.
-- **Qualidade e TDD**: 169 testes automatizados (`pytest`) com **92% de cobertura** no pacote `tutor/`, incluindo prova matemática fim a fim garantindo que 100% dos exemplos e exercícios dos 15 tópicos respeitam `unknown_count <= 1`.
+- **Qualidade e TDD**:
+  - **Backend**: **229 testes automatizados** (`pytest` — unitários, integração e E2E em servidor local) com **100% de cobertura** (1837/1837 statements) no pacote `tutor/`, incluindo prova matemática fim a fim garantindo que 100% dos exemplos e exercícios dos 15 tópicos respeitam `unknown_count <= 1`.
+  - **Frontend**: **9 testes automatizados** (`node --test` + `jsdom` + `c8`) com **100% de cobertura** em statements, branches, functions e lines em `static/app.js`.
 
 ### 2. Motor `i+1` e Progressão Cumulativa
 - **Tokenizador e lematizador (`tutor/tokenizer.py`)**: preserva pontuação/espaços, expande contrações (`doesn't`, `she's`, `won't` etc.), lematiza formas regulares e irregulares, ignora nomes próprios/números e classifica frases em `review` (0 novas), `i_plus_1` (1 nova) ou `too_hard` (2+ novas).
@@ -36,10 +38,11 @@ Aplicativo web local progressivo de inglês (**A2 → B2**) focado no **TOEFL iB
   - **OpenRouter** como padrão (`https://openrouter.ai/api/v1/chat/completions`, modelo padrão `google/gemini-2.0-flash-001`, autenticação Bearer e parse seguro de JSON com ou sem cercas markdown).
   - **Gemini direto** (`gemini-2.5-flash` por padrão) com modelo e chave independentes.
   - **Failover automático (`FailoverAIClient`)**: escolha de chave primária e secundária nas Configurações; se a primária atingir limite (`429`, `402`), erro de autenticação ou indisponibilidade, a secundária assume automaticamente.
-- **Prática com IA — 10 questões (`tutor/ai_practice.py`)**:
-  - Disponível diretamente na tela **Hoje**, com filtro opcional por tópico ou *Mix inteligente* (tópicos dominados + tópico atual + erros recentes).
-  - Geração em lote de 10 questões misturando 5 formatos: `fill_blank`, `translate_pt_en` (PT → EN), `error_correction`, `sentence_order` e `complete_word` (arquitetura já reservada para `audio_dictation` futuro).
-  - Validação estrita `i+1` local (`unknown_count <= 1`) em cada questão com retry automático solicitando substituições apenas para frases rejeitadas.
+- **Prática com IA — quantidade configurável (`tutor/ai_practice.py`)**:
+  - Disponível diretamente na tela **Hoje**, com filtro opcional por tópico ou *Mix inteligente* (tópicos dominados + tópico atual + erros recentes), escolha de quantidade (**5, 10, 15 ou 20 questões**) e seletor de dificuldade **Fácil / Difícil** (**Difícil por padrão**, com alternância individual por questão).
+  - Geração em lote misturando aleatoriamente 5 formatos: `fill_blank`, `translate_pt_en` (PT → EN), `error_correction`, `sentence_order` e `complete_word` com `base_word` visível no modo fácil ou após responder (arquitetura já reservada para `audio_dictation` futuro).
+  - Indicador visual de geração em andamento exibindo método ativo (provedor/modelo e fallback automático) e tempo decorrido.
+  - Validação estrita `i+1` local (`unknown_count <= 1`) em cada questão com retry automático solicitando substituições apenas para frases rejeitadas, além de tratamento seguro para respostas JSON retornadas como lista no topo.
   - Correção pela IA com explicação técnica e reescrita nível B2 (fallback determinístico se a API falhar). Erros vão automaticamente para a fila SRS e atualizam a sequência diária sem pular a trava da Fase 1.
 - **Proteção estrita `i+1`**: toda frase extra gerada pela IA passa pelo analisador local antes de aparecer na tela; se tiver 2+ palavras desconhecidas, é descartada e substituída por fallback validado.
 - **Segurança**: chave salva apenas no SQLite local, mascarada em `GET /api/settings` e omitida em `/api/export`.
@@ -47,21 +50,25 @@ Aplicativo web local progressivo de inglês (**A2 → B2**) focado no **TOEFL iB
 ### 6. Interface Diária (SPA)
 - Abertura direta no diagnóstico (primeiro uso) ou na tela **Hoje** (próxima lição, fila SRS, progresso da Fase 1 e testador rápido de frases `i+1`).
 - **Palavras clicáveis em todas as frases em inglês**: popover com lema, tradução e botão 1-clique para alternar entre `Conhecida` e `Não sei`, recalculando imediatamente todas as frases visíveis.
-- Abas **Trilha**, **Léxico i+1** (busca + filtros segmentados + alternância rápida) e **Configurações** (provedor OpenRouter/Gemini, modelo, chave, backup JSON, refazer diagnóstico e reset).
+- **Erros legíveis e completos**: avisos inline e toasts de erro exibem prévia com botão **Ver mais**, abrindo um popup com mensagem completa, metadados técnicos e ação **Copiar erro**.
+- Abas **Trilha**, **Léxico i+1** (busca + filtros segmentados + ordenação clicável por `Palavra`, `Tradução` e `CEFR` + alternância rápida) e **Configurações** (provedor OpenRouter/Gemini com chave primária/secundária e toggle de visibilidade, modelo, chave, backup JSON, refazer diagnóstico e reset).
 
 ### Estrutura de Arquivos
 - `app.py` / `run.sh` — inicialização local do servidor
 - `tutor/` — núcleo de domínio, currículo, persistência e API Flask
 - `templates/index.html`, `static/styles.css`, `static/app.js` — interface web
-- `tests/` — suíte de testes unitários, de integridade `i+1`, persistência e contrato HTTP
+- `tests/` — suíte de testes unitários, de integridade `i+1`, persistência, integração, E2E em servidor local e testes DOM/cobertura de frontend (`tests/frontend/`)
 
 ### Como rodar e testar
 ```bash
 # Iniciar o app localmente em http://127.0.0.1:5000
 ./run.sh
 
-# Rodar todos os testes com cobertura
+# Rodar todos os testes de backend com cobertura (100%)
 python3 -m pytest -v --cov=tutor --cov-report=term-missing
+
+# Rodar testes de frontend com cobertura (100% statements, branches, functions e lines)
+npm run test:frontend:cov
 ```
 
 ---
@@ -72,7 +79,7 @@ python3 -m pytest -v --cov=tutor --cov-report=term-missing
 - [x] **Botão "Testar conexão"** nas Configurações para validar chave e modelo da OpenRouter/Gemini antes de salvar.
 - [ ] **Importação de backup JSON** (restaurar progresso exportado diretamente pela interface).
 - [ ] **Painel de erros recorrentes** agrupando os tipos de falha mais frequentes por tag gramatical (ex.: `he_she_it`, `spelling`, `past_contrast`) para revisar antes de novas aulas.
-- [x] **Geração de exercícios completos extras via IA** (bateria de 10 questões na tela Hoje, validadas pelo motor determinístico `i+1` e corrigidas pela IA com fallback local).
+- [x] **Geração de exercícios completos extras via IA** (bateria configurável de 5/10/15/20 questões na tela Hoje, validadas pelo motor determinístico `i+1` e corrigidas pela IA com fallback local).
 - [ ] **Expansão do banco local de exemplos e vocabulário** (mais variações por tópico para evitar repetição ao refazer lições e incluir mais palavras da *Academic Word List* e vocabulário cotidiano de campus).
 - [ ] **Inspeção visual automatizada** em desktop (`1280x800`) e mobile (`390x844`).
 
