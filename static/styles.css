@@ -514,7 +514,7 @@ textarea {
   border-right-color: transparent;
   border-radius: 50%;
   flex-shrink: 0;
-  animation: spin 0.75s linear infinite;
+  animation: spin 1.4s linear infinite;
 }
 
 .btn-primary .inline-spinner {
