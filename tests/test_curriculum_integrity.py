@@ -22,11 +22,15 @@ class TestCurriculumStructure:
         assert "academic discussion" in preview_blob
 
     def test_base_vocab_is_substantial_and_translated(self):
-        assert len(BASE_VOCAB) >= 350
+        assert len(BASE_VOCAB) >= 650
+        lemmas = [item[0].lower() for item in BASE_VOCAB]
+        assert len(lemmas) == len(set(lemmas)), "Duplicate lemmas found in BASE_VOCAB"
         translations = get_translations_map()
-        assert len(translations) >= 350
+        assert len(translations) >= 650
         assert translations["she"]
         assert translations["work"]
+        assert translations["analyze"]
+        assert translations["syllabus"]
 
     def test_prerequisite_graph_is_valid_acyclic_dag(self):
         by_id = {t.id: t for t in PHASE_1_TOPICS}
@@ -57,7 +61,7 @@ class TestCurriculumStructure:
             assert topic.explanation_pt
             assert topic.explanation_en
             assert topic.toefl_link
-            assert len(topic.examples) >= 2
+            assert len(topic.examples) >= 6, f"{topic.id} needs >= 6 examples"
             assert len(topic.new_vocab) >= 1
             main_exercises = [ex for ex in topic.exercises if not ex.remedial]
             remedial_exercises = [ex for ex in topic.exercises if ex.remedial]

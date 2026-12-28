@@ -27,6 +27,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "She is focused on the lesson.",
             "They are ready for the exam.",
             "Is he punctual every morning?",
+            "The lecture is in the main auditorium.",
+            "We are ready for the seminar today.",
+            "Are they in the laboratory right now?",
         ],
         new_vocab=[
             VocabItem("punctual", "pontual", "adjective", "B1", "He is punctual every morning."),
@@ -118,6 +121,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "She works on her schedule every day.",
             "He studies in the library after lunch.",
             "It always takes time to improve.",
+            "The instructor checks attendance before each lecture.",
+            "He reads the syllabus before the semester starts.",
+            "She reviews her textbook and notebook every evening.",
         ],
         new_vocab=[
             VocabItem("schedule", "cronograma / agenda", "noun", "B1", "She checks her schedule every morning."),
@@ -209,6 +215,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "Does she follow the schedule every week?",
             "He does not need extra time today.",
             "Do they delay the meeting often?",
+            "Does the professor accept a late assignment?",
+            "She does not miss her morning seminar.",
+            "Do students check the deadline on the syllabus?",
         ],
         new_vocab=[
             VocabItem("delay", "adiar / atrasar", "verb", "B1", "He does not delay the meeting."),
@@ -302,6 +311,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "She is currently reviewing her schedule.",
             "He works daily, but today he is resting.",
             "It is not raining right now.",
+            "They are preparing a presentation for the seminar.",
+            "He is writing the outline for his chapter.",
+            "We are waiting near the cafeteria right now.",
         ],
         new_vocab=[
             VocabItem("currently", "atualmente / neste momento", "adverb", "B1", "She is currently reading the paper."),
@@ -394,6 +406,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "She submitted the report yesterday.",
             "He did not go to the library last week.",
             "Did it rain before the meeting?",
+            "He attended the orientation workshop last week.",
+            "She finished the midterm quiz early yesterday.",
+            "Did they meet their advisor at the department?",
         ],
         new_vocab=[
             VocabItem("submit", "enviar / entregar (trabalho)", "verb", "B1", "She submitted the report yesterday."),
@@ -486,6 +501,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "She has already finished her recent essay.",
             "He has lived here since 2020.",
             "They finished the project last week.",
+            "She has completed the registration for next semester.",
+            "He has not read the feedback from his tutor yet.",
+            "They have conducted a small survey on campus.",
         ],
         new_vocab=[
             VocabItem("recent", "recente", "adjective", "B1", "She read a recent paper today."),
@@ -577,6 +595,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "Can you tell me where she works?",
             "I wonder whether he received the message.",
             "She knows when the bus arrives.",
+            "Could you tell me where the laboratory is?",
+            "I wonder when the registration deadline ends.",
+            "Do you know who teaches the afternoon seminar?",
         ],
         new_vocab=[
             VocabItem("wonder", "perguntar-se / querer saber", "verb", "B1", "I wonder where she studies."),
@@ -670,6 +691,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "He must be tired after that exam.",
             "She might arrive later due to traffic.",
             "You should assume nothing without facts.",
+            "This trend must reflect a significant change.",
+            "The advisor might suggest a better strategy.",
+            "You should confirm the deadline in the handbook.",
         ],
         new_vocab=[
             VocabItem("assume", "supor / presumir", "verb", "B1", "We should not assume the result."),
@@ -761,6 +785,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "The student who studies daily achieves good results.",
             "She read a paper which is very clear.",
             "He knows the teacher that helps us.",
+            "The policy which supports scholarships helps students.",
+            "She met a classmate who leads the workshop.",
+            "He explained a concept that matters in this context.",
         ],
         new_vocab=[
             VocabItem("achieve", "alcancar / atingir", "verb", "B1", "She achieves her goal every month."),
@@ -856,6 +883,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "The final report is carefully evaluated.",
             "The email was sent by her yesterday.",
             "It is written clearly in the book.",
+            "The survey data is analyzed in the laboratory.",
+            "Each assignment was graded with a clear rubric.",
+            "The new syllabus was distributed by the department.",
         ],
         new_vocab=[
             VocabItem("evaluate", "avaliar", "verb", "B2", "Each essay is evaluated by the teacher."),
@@ -947,6 +977,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "If she studies daily, she will maintain high results.",
             "If he had more time, he would read more.",
             "If it rains, the class stays inside.",
+            "If the data is valid, the theory will work.",
+            "If you check the rubric, you will get a better grade.",
+            "If we had more research, we would reach a clear conclusion.",
         ],
         new_vocab=[
             VocabItem("maintain", "manter / sustentar", "verb", "B1", "She maintains a steady routine."),
@@ -1040,6 +1073,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "The test is hard. However, she prepares well.",
             "He studies at night on the weekend.",
             "She reads an article in the morning.",
+            "The lecture is short. However, it covers a major concept.",
+            "He reviews his paragraph after the workshop.",
+            "She checks an online source during the semester.",
         ],
         new_vocab=[
             VocabItem("however", "no entanto / contudo", "adverb", "B1", "The task is hard. However, it is fair."),
@@ -1131,6 +1167,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "She believes the source is reliable.",
             "He wrote a reliable summary for the class.",
             "It is important to find reliable data.",
+            "A reliable method produces consistent results.",
+            "She used a reliable survey for her thesis.",
+            "The lab needs reliable feedback before the final deadline.",
         ],
         new_vocab=[
             VocabItem("reliable", "confiavel", "adjective", "B1", "A good student chooses a reliable source."),
@@ -1225,6 +1264,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "Daily practice is necessary for progress.",
             "She believes this step is necessary.",
             "Does he think extra time is necessary?",
+            "Clear structure is necessary for a valid conclusion.",
+            "Good attendance is necessary to earn full credit.",
+            "Is a specific outline necessary before the presentation?",
         ],
         new_vocab=[
             VocabItem("necessary", "necessario", "adjective", "B1", "Daily practice is necessary."),
@@ -1324,6 +1366,9 @@ PHASE_1_TOPICS: List[Topic] = [
             "She makes clear progress with daily evidence.",
             "He found strong evidence in the paper.",
             "It is necessary to check reliable evidence.",
+            "The research provides sufficient evidence for the hypothesis.",
+            "Students must present valid evidence in their essay.",
+            "Does this study show strong evidence of a positive trend?",
         ],
         new_vocab=[
             VocabItem("evidence", "evidencia / prova", "noun", "B2", "She found strong evidence in the report."),

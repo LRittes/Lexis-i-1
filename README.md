@@ -80,7 +80,7 @@ npm run test:frontend:cov
 - [x] **Importação de backup JSON** (restaurar progresso exportado diretamente pela interface, preservando chaves de API locais).
 - [x] **Painel de erros recorrentes** agrupando os tipos de falha mais frequentes por tag gramatical (ex.: `he_she_it`, `spelling`, `past_contrast`) com contagem por origem (lição/IA) e atalho de revisão na tela Hoje.
 - [x] **Geração de exercícios completos extras via IA** (bateria configurável de 5/10/15/20 questões na tela Hoje, validadas pelo motor determinístico `i+1` e corrigidas pela IA com fallback local).
-- [ ] **Expansão do banco local de exemplos e vocabulário** (mais variações por tópico para evitar repetição ao refazer lições e incluir mais palavras da *Academic Word List* e vocabulário cotidiano de campus).
+- [x] **Expansão do banco local de exemplos e vocabulário** (678 lemmas únicos em `base_vocab.py` com *Academic Word List* e vocabulário cotidiano de campus, e 6 exemplos `i+1` por tópico nos 15 tópicos da Fase 1).
 - [ ] **Inspeção visual automatizada** em desktop (`1280x800`) e mobile (`390x844`).
 
 ### Etapa 2B — Áudio, Fonética, Listening e Speaking (TOEFL iBT 2026)
