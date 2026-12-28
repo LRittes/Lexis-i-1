@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.env
+data/
+*.db
+*.sqlite3
+gemini-code-1798330692476.md
