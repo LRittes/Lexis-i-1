@@ -1,0 +1,760 @@
+"""Flask web application factory and REST API for Lexis i+1."""
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Union
+
+from flask import Flask, jsonify, render_template, request
+
+from tutor.ai_client import AIClient
+from tutor.ai_practice import (
+    build_practice_scope,
+    generate_practice_batch,
+    grade_ai_practice_answer,
+    to_public_practice_question,
+)
+from tutor.base_vocab import BASE_VOCAB, get_base_lemmas, get_translations_map
+from tutor.curriculum_data import (
+    PHASE_1_TOPICS,
+    PHASE_2_PREVIEW,
+    get_all_topic_target_lemmas,
+    get_topic_by_id,
+    get_topic_translations_map,
+)
+from tutor.diagnostic import (
+    evaluate_diagnostic,
+    get_diagnostic_questions_public,
+    initial_known_vocabulary,
+)
+from tutor.evaluator import evaluate_exercise
+from tutor.models import Exercise, SRSCard
+from tutor.progression import (
+    compute_topic_statuses,
+    evaluate_session_mastery,
+    get_language_mode,
+    get_remedial_exercise,
+    select_lesson_exercises,
+)
+from tutor.srs import schedule_review
+from tutor.storage import Storage
+from tutor.tokenizer import analyze_sentence
+
+CONCEPT_LABELS_PT: Dict[str, str] = {
+    "pronouns": "Pronomes",
+    "to_be": "Verbo to be",
+    "he_she_it": "he/she/it",
+    "present_simple_s": "Present Simple (-s/-es)",
+    "do_does": "Auxiliares do/does",
+    "questions": "Perguntas diretas",
+    "present_continuous": "Present Continuous",
+    "aspect_contrast": "Simple vs Continuous",
+    "past_simple": "Past Simple",
+    "present_perfect": "Present Perfect",
+    "past_contrast": "Past Simple vs Present Perfect",
+    "word_order": "Ordem das palavras (SVO)",
+    "indirect_questions": "Perguntas indiretas",
+    "modals": "Modais",
+    "deduction": "Deducao logica",
+    "relative_clauses": "Relative clauses",
+    "passive_voice": "Voz passiva",
+    "conditionals": "Condicionais",
+    "connectors": "Conectivos logicos",
+    "articles_preps": "Artigos e preposicoes",
+    "affixes": "Prefixos e sufixos",
+    "word_families": "Familias de palavras",
+    "spelling": "Ortografia ativa",
+    "academic_vocab": "Vocabulario academico",
+    "collocations": "Collocations",
+}
+
+
+def _seed_initial_vocab(store: Storage, mastered_ids: Optional[Set[str]] = None) -> None:
+    """Seed A1/A2 base vocabulary plus topic target words marked as unknown until mastered."""
+    mastered = mastered_ids or set()
+    mastered_targets: Set[str] = set()
+    for t in PHASE_1_TOPICS:
+        if t.id in mastered:
+            for v in t.new_vocab:
+                mastered_targets.add(v.lemma.lower())
+
+    all_targets = get_all_topic_target_lemmas()
+    initial_known = initial_known_vocabulary(
+        base_lemmas=get_base_lemmas(),
+        mastered_topic_targets=mastered_targets,
+        all_topic_targets=all_targets,
+    )
+
+    rows = []
+    for lemma, pt, pos, cefr in BASE_VOCAB:
+        status = "known" if lemma.lower() in initial_known else "unknown"
+        rows.append((lemma.lower(), pt, pos, cefr, status))
+
+    for t in PHASE_1_TOPICS:
+        for v in t.new_vocab:
+            status = "known" if v.lemma.lower() in mastered_targets else "unknown"
+            rows.append((v.lemma.lower(), v.pt_meaning, v.pos, v.cefr, status))
+
+    store.seed_vocabulary(rows, overwrite=False)
+
+
+def _topic_status_sets(store: Storage) -> tuple:
+    prog = store.get_topic_progress_map()
+    mastered = {tid for tid, row in prog.items() if row["status"] == "mastered"}
+    in_progress = {tid for tid, row in prog.items() if row["status"] == "in_progress"}
+    return prog, mastered, in_progress
+
+
+def _find_exercise(topic_id: str, exercise_id: str) -> Exercise:
+    topic = get_topic_by_id(topic_id)
+    for ex in topic.exercises:
+        if ex.id == exercise_id:
+            return ex
+    raise KeyError(f"Exercise {exercise_id} not found in {topic_id}")
+
+
+def _build_translations(store: Storage) -> Dict[str, str]:
+    merged = get_translations_map()
+    merged.update(get_topic_translations_map())
+    merged.update(store.get_translations_map())
+    return merged
+
+
+def _build_ai_client(store: Storage, app: Optional[Flask] = None) -> AIClient:
+    cfg = store.get_settings_internal()
+    factory = app.config.get("AI_CLIENT_FACTORY") if app is not None else None
+    if cfg["ai_enabled"] and cfg["api_key"]:
+        if callable(factory):
+            return factory(cfg)
+        return AIClient(
+            api_key=cfg["api_key"],
+            provider=cfg["ai_provider"],
+            model=cfg["ai_model"],
+        )
+    return AIClient(api_key=None, provider=cfg["ai_provider"], model=cfg["ai_model"])
+
+
+def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
+    """Create and configure the Flask app with an isolated SQLite database path."""
+    root_dir = Path(__file__).resolve().parent.parent
+    app = Flask(
+        __name__,
+        template_folder=str(root_dir / "templates"),
+        static_folder=str(root_dir / "static"),
+    )
+
+    resolved_db = Path(db_path) if db_path is not None else root_dir / "data" / "lexis.db"
+    store = Storage(resolved_db)
+    app.config["STORAGE"] = store
+
+    # Ensure initial vocabulary is seeded once
+    if store.get_vocab_counts()["total"] == 0:
+        _seed_initial_vocab(store)
+
+    @app.get("/")
+    def index():
+        return render_template("index.html")
+
+    @app.get("/api/state")
+    def api_state():
+        profile = store.get_profile()
+        prog, mastered, in_progress = _topic_status_sets(store)
+        statuses = compute_topic_statuses(PHASE_1_TOPICS, mastered, in_progress)
+        due_cards = store.get_due_srs_cards()
+
+        next_topic_id = None
+        for t in PHASE_1_TOPICS:
+            if statuses[t.id] in {"in_progress", "unlocked"}:
+                next_topic_id = t.id
+                break
+        if next_topic_id is None and PHASE_1_TOPICS:
+            next_topic_id = PHASE_1_TOPICS[-1].id
+
+        next_topic = get_topic_by_id(next_topic_id) if next_topic_id else None
+        lang_mode = get_language_mode(len(mastered), len(PHASE_1_TOPICS))
+
+        return jsonify(
+            {
+                "profile": profile,
+                "vocab_counts": store.get_vocab_counts(),
+                "due_reviews_count": len(due_cards),
+                "mastered_topics_count": len(mastered),
+                "total_topics_count": len(PHASE_1_TOPICS),
+                "language_mode": lang_mode,
+                "next_topic_id": next_topic_id,
+                "next_topic_title": next_topic.title if next_topic else "",
+                "next_topic_toefl": next_topic.toefl_link if next_topic else "",
+                "settings": store.get_settings_public(),
+            }
+        )
+
+    @app.get("/api/diagnostic")
+    def api_diagnostic():
+        return jsonify({"questions": get_diagnostic_questions_public()})
+
+    @app.post("/api/diagnostic/submit")
+    def api_diagnostic_submit():
+        body = request.get_json(silent=True) or {}
+        answers = body.get("answers") or {}
+        result = evaluate_diagnostic(answers)
+
+        store.update_profile(
+            cefr_level=result.cefr_level,
+            diagnostic_completed=True,
+            diagnostic_score=result.score,
+        )
+        store.record_study_day()
+
+        # Mark calibrated mastered topics and promote their target words
+        now_due = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+        for tid in result.mastered_topics:
+            store.set_topic_progress(tid, status="mastered", best_score=1.0, increment_attempts=False)
+            topic = get_topic_by_id(tid)
+            for v in topic.new_vocab:
+                store.set_word_status(v.lemma, "known", pt_meaning=v.pt_meaning, pos=v.pos, cefr=v.cefr)
+                store.upsert_srs_card(
+                    SRSCard(
+                        item_key=f"vocab:{v.lemma.lower()}",
+                        item_type="vocab",
+                        prompt=v.lemma,
+                        answer=v.pt_meaning,
+                        interval_days=1,
+                        ease_factor=2.5,
+                        repetitions=1,
+                        lapses=0,
+                        due_at=now_due,
+                        context_sentence=v.example_en,
+                    )
+                )
+
+        return jsonify(result.to_dict())
+
+    @app.get("/api/lessons")
+    def api_lessons():
+        prog, mastered, in_progress = _topic_status_sets(store)
+        statuses = compute_topic_statuses(PHASE_1_TOPICS, mastered, in_progress)
+        phase_1 = []
+        for t in PHASE_1_TOPICS:
+            row = prog.get(t.id, {})
+            phase_1.append(
+                t.to_summary_dict(
+                    status=statuses[t.id],
+                    best_score=row.get("best_score", 0.0),
+                    attempts_count=row.get("attempts_count", 0),
+                )
+            )
+        return jsonify({"phase_1": phase_1, "phase_2_preview": PHASE_2_PREVIEW})
+
+    @app.post("/api/lessons/<topic_id>/start")
+    def api_start_lesson(topic_id: str):
+        try:
+            topic = get_topic_by_id(topic_id)
+        except KeyError:
+            return jsonify({"error": "Topico nao encontrado."}), 404
+
+        prog, mastered, in_progress = _topic_status_sets(store)
+        statuses = compute_topic_statuses(PHASE_1_TOPICS, mastered, in_progress)
+        if statuses[topic_id] == "locked":
+            return jsonify({"error": "Conclua os pre-requisitos antes de iniciar este topico."}), 400
+
+        known = store.get_known_words()
+        translations = _build_translations(store)
+        lang_mode = get_language_mode(len(mastered), len(PHASE_1_TOPICS))
+
+        selected, recycled = select_lesson_exercises(
+            topic=topic,
+            all_topics=PHASE_1_TOPICS,
+            mastered_ids=mastered,
+            known_words=known,
+            limit=5,
+        )
+        # Fallback if user manually toggled many words unknown so lesson stays usable
+        if not selected:
+            selected = [ex for ex in topic.exercises if not ex.remedial][:5]
+
+        session_id = store.create_session(topic.id, [ex.id for ex in selected])
+        if statuses[topic_id] != "mastered":
+            store.set_topic_progress(topic.id, status="in_progress")
+
+        annotated_examples = [
+            analyze_sentence(sent, known, translations=translations).to_dict() for sent in topic.examples
+        ]
+        explanation = (
+            topic.explanation_en if lang_mode == "bilingual_en_primary" else topic.explanation_pt
+        )
+        toefl_tip = topic.toefl_tip_en if lang_mode == "bilingual_en_primary" else topic.toefl_tip_pt
+
+        return jsonify(
+            {
+                "session_id": session_id,
+                "language_mode": lang_mode,
+                "topic": {
+                    "id": topic.id,
+                    "title": topic.title,
+                    "module": topic.module,
+                    "order": topic.order,
+                    "toefl_link": topic.toefl_link,
+                    "toefl_tip": toefl_tip,
+                    "explanation": explanation,
+                    "explanation_pt": topic.explanation_pt,
+                    "explanation_en": topic.explanation_en,
+                    "new_vocab": [v.to_dict() for v in topic.new_vocab],
+                },
+                "recycled_concepts": recycled,
+                "recycled_labels": [CONCEPT_LABELS_PT.get(c, c) for c in recycled],
+                "examples": annotated_examples,
+                "exercises": [ex.to_public_dict(language_mode=lang_mode) for ex in selected],
+            }
+        )
+
+    @app.post("/api/sessions/<session_id>/hint")
+    def api_session_hint(session_id: str):
+        sess = store.get_session(session_id)
+        if not sess:
+            return jsonify({"error": "Sessao nao encontrada."}), 404
+        body = request.get_json(silent=True) or {}
+        ex_id = body.get("exercise_id", "")
+        try:
+            ex = _find_exercise(sess["topic_id"], ex_id)
+        except KeyError:
+            return jsonify({"error": "Exercicio nao encontrado."}), 404
+
+        store.mark_hint_used(session_id, ex_id)
+        hint_text = ex.hint_pt or f"Revise a regra principal: {ex.explanation_pt.split('.')[0]}."
+        return jsonify({"exercise_id": ex_id, "hint": hint_text, "used_hint": True})
+
+    @app.post("/api/sessions/<session_id>/answer")
+    def api_session_answer(session_id: str):
+        sess = store.get_session(session_id)
+        if not sess:
+            return jsonify({"error": "Sessao nao encontrada."}), 404
+        body = request.get_json(silent=True) or {}
+        ex_id = body.get("exercise_id", "")
+        user_answer = str(body.get("answer") or "")
+        try:
+            ex = _find_exercise(sess["topic_id"], ex_id)
+        except KeyError:
+            return jsonify({"error": "Exercicio nao encontrado."}), 404
+
+        used_hint = ex_id in sess["hints_used"]
+        result = evaluate_exercise(ex, user_answer)
+
+        # Optional Gemini enrichment for free_write when configured
+        if ex.type == "free_write" and user_answer.strip():
+            ai = _build_ai_client(store, app)
+            if ai.is_configured:
+                ai_fb = ai.evaluate_writing(
+                    prompt=ex.prompt_en,
+                    user_text=user_answer,
+                    cefr_level=store.get_profile()["cefr_level"],
+                )
+                if ai_fb:
+                    result.writing_feedback = ai_fb
+                    result.source = ai.provider
+
+        store.record_attempt(
+            session_id=session_id,
+            exercise_id=ex_id,
+            user_answer=user_answer,
+            is_correct=result.is_correct,
+            used_hint=used_hint,
+            error_type=result.error_type,
+            grammar_tags=ex.grammar_tags,
+        )
+
+        # Check if learner hit 2 consecutive errors -> propose simplified remedial drill
+        remedial_payload = None
+        if not result.is_correct:
+            topic = get_topic_by_id(sess["topic_id"])
+            attempts = store.get_session_attempts(session_id)
+            remedial_ex = get_remedial_exercise(
+                topic=topic,
+                recent_attempts=attempts,
+                used_ids=set(sess["exercise_ids"]),
+            )
+            if remedial_ex:
+                store.append_exercise_to_session(session_id, remedial_ex.id)
+                _prog, mastered, _in_prog = _topic_status_sets(store)
+                lang_mode = get_language_mode(len(mastered), len(PHASE_1_TOPICS))
+                remedial_payload = remedial_ex.to_public_dict(language_mode=lang_mode)
+
+        payload = result.to_dict()
+        payload["used_hint"] = used_hint
+        payload["remedial_exercise"] = remedial_payload
+        return jsonify(payload)
+
+    @app.post("/api/sessions/<session_id>/complete")
+    def api_session_complete(session_id: str):
+        sess = store.get_session(session_id)
+        if not sess:
+            return jsonify({"error": "Sessao nao encontrada."}), 404
+
+        attempts = store.get_session_attempts(session_id)
+        # Grade based on the latest attempt per exercise ID in the session
+        latest_by_ex: Dict[str, Dict[str, Any]] = {}
+        for att in attempts:
+            latest_by_ex[att["exercise_id"]] = att
+        graded = list(latest_by_ex.values())
+
+        summary = evaluate_session_mastery(graded)
+        topic = get_topic_by_id(sess["topic_id"])
+
+        store.complete_session(
+            session_id=session_id,
+            score=summary.score,
+            mastered=summary.mastered,
+            review_items=summary.review_items,
+        )
+        store.record_study_day()
+
+        prog_before, mastered_before, in_prog_before = _topic_status_sets(store)
+        statuses_before = compute_topic_statuses(PHASE_1_TOPICS, mastered_before, in_prog_before)
+
+        new_status = "mastered" if summary.mastered else "in_progress"
+        store.set_topic_progress(
+            topic.id,
+            status=new_status,
+            best_score=summary.score,
+            increment_attempts=True,
+        )
+
+        # Promote target vocabulary and schedule SRS cards upon mastery
+        now_utc = datetime.now(timezone.utc)
+        if summary.mastered:
+            due_next = (now_utc + timedelta(days=1)).isoformat()
+            for v in topic.new_vocab:
+                store.set_word_status(v.lemma, "known", pt_meaning=v.pt_meaning, pos=v.pos, cefr=v.cefr)
+                store.upsert_srs_card(
+                    SRSCard(
+                        item_key=f"vocab:{v.lemma.lower()}",
+                        item_type="vocab",
+                        prompt=v.lemma,
+                        answer=v.pt_meaning,
+                        interval_days=1,
+                        ease_factor=2.5,
+                        repetitions=1,
+                        lapses=0,
+                        due_at=due_next,
+                        context_sentence=v.example_en,
+                    )
+                )
+            store.upsert_srs_card(
+                SRSCard(
+                    item_key=f"topic:{topic.id}",
+                    item_type="topic",
+                    prompt=topic.title,
+                    answer=topic.explanation_pt,
+                    interval_days=3,
+                    ease_factor=2.5,
+                    repetitions=2,
+                    lapses=0,
+                    due_at=(now_utc + timedelta(days=3)).isoformat(),
+                    context_sentence=topic.examples[0] if topic.examples else "",
+                )
+            )
+        else:
+            # Put topic target vocab into learning state and schedule quick review
+            due_soon = (now_utc + timedelta(days=1)).isoformat()
+            for v in topic.new_vocab:
+                existing = store.get_word(v.lemma)
+                if not existing or existing["status"] != "known":
+                    store.set_word_status(v.lemma, "learning", pt_meaning=v.pt_meaning, pos=v.pos, cefr=v.cefr)
+            store.upsert_srs_card(
+                SRSCard(
+                    item_key=f"topic:{topic.id}",
+                    item_type="topic",
+                    prompt=topic.title,
+                    answer=topic.explanation_pt,
+                    interval_days=1,
+                    ease_factor=2.3,
+                    repetitions=0,
+                    lapses=1,
+                    due_at=due_soon,
+                    context_sentence=topic.examples[0] if topic.examples else "",
+                )
+            )
+
+        _prog_after, mastered_after, in_prog_after = _topic_status_sets(store)
+        statuses_after = compute_topic_statuses(PHASE_1_TOPICS, mastered_after, in_prog_after)
+        unlocked_topics = [
+            tid for tid, st in statuses_after.items() if st == "unlocked" and statuses_before.get(tid) == "locked"
+        ]
+
+        out = summary.to_dict()
+        out["topic_id"] = topic.id
+        out["topic_title"] = topic.title
+        out["unlocked_topics"] = unlocked_topics
+        out["promoted_vocab"] = [v.to_dict() for v in topic.new_vocab] if summary.mastered else []
+        return jsonify(out)
+
+    @app.get("/api/vocabulary")
+    def api_vocabulary():
+        status = request.args.get("status")
+        query = request.args.get("q")
+        sort_by = request.args.get("sort_by", "lemma")
+        sort_dir = request.args.get("sort_dir", "asc")
+        items = store.list_vocabulary(
+            status=status,
+            query=query,
+            limit=600,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+        )
+        return jsonify({"items": items, "counts": store.get_vocab_counts()})
+
+    @app.post("/api/vocabulary/toggle")
+    def api_vocabulary_toggle():
+        body = request.get_json(silent=True) or {}
+        lemma = str(body.get("lemma") or "").strip().lower()
+        status = str(body.get("status") or "").strip().lower()
+        if not lemma:
+            return jsonify({"error": "Lema obrigatorio."}), 400
+        if status not in {"known", "learning", "unknown"}:
+            return jsonify({"error": "Status invalido."}), 400
+        pt_meaning = body.get("pt_meaning")
+        updated = store.set_word_status(lemma, status, pt_meaning=pt_meaning)
+        return jsonify(updated)
+
+    @app.post("/api/analyze-sentence")
+    def api_analyze_sentence():
+        body = request.get_json(silent=True) or {}
+        sentence = str(body.get("sentence") or "")
+        known = store.get_known_words()
+        translations = _build_translations(store)
+        return jsonify(analyze_sentence(sentence, known, translations=translations).to_dict())
+
+    @app.post("/api/lessons/<topic_id>/extra-i1")
+    def api_extra_i1(topic_id: str):
+        try:
+            topic = get_topic_by_id(topic_id)
+        except KeyError:
+            return jsonify({"error": "Topico nao encontrado."}), 404
+
+        known = store.get_known_words()
+        translations = _build_translations(store)
+        target_item = topic.new_vocab[0]
+        fallback_sent = target_item.example_en or topic.examples[0]
+        fallback_pt = f"Foco na palavra '{target_item.lemma}' ({target_item.pt_meaning})."
+
+        ai = _build_ai_client(store, app)
+        result = ai.generate_extra_i1(
+            topic_title=topic.title,
+            known_words=known,
+            target_word=target_item.lemma,
+            fallback_sentence=fallback_sent,
+            fallback_pt=fallback_pt,
+            translations=translations,
+        )
+        return jsonify(result)
+
+    @app.post("/api/ai-practice/start")
+    def api_ai_practice_start():
+        ai = _build_ai_client(store, app)
+        if not ai.is_configured:
+            return jsonify(
+                {"error": "Configure e ative sua chave da OpenRouter ou Gemini em Configuracoes para usar a pratica com IA."}
+            ), 400
+
+        body = request.get_json(silent=True) or {}
+        selected_topic_id = (body.get("topic_id") or "").strip() or None
+
+        _prog, mastered, in_progress = _topic_status_sets(store)
+        statuses = compute_topic_statuses(PHASE_1_TOPICS, mastered, in_progress)
+        next_topic_id = next(
+            (t.id for t in PHASE_1_TOPICS if statuses[t.id] in {"in_progress", "unlocked"}),
+            PHASE_1_TOPICS[-1].id if PHASE_1_TOPICS else None,
+        )
+        recent_errors = store.get_recent_error_tags(limit=8)
+        scope = build_practice_scope(
+            all_topics=PHASE_1_TOPICS,
+            mastered_ids=mastered,
+            next_topic_id=next_topic_id,
+            recent_error_tags=recent_errors,
+            selected_topic_id=selected_topic_id,
+        )
+
+        known = store.get_known_words()
+        translations = _build_translations(store)
+        try:
+            questions, meta = generate_practice_batch(ai, scope, known, count=10, max_retries=1)
+        except Exception as exc:
+            return jsonify({"error": f"Falha ao gerar questoes com IA: {exc}"}), 502
+
+        if not questions:
+            return jsonify({"error": "A IA nao retornou questoes validas na regra i+1. Tente novamente."}), 502
+
+        sid = store.create_ai_practice_session(selected_topic_id, questions, meta)
+        public_questions = [
+            to_public_practice_question(q, known, translations=translations) for q in questions
+        ]
+        return jsonify(
+            {
+                "session_id": sid,
+                "mode": scope["mode"],
+                "topics": scope["topic_summaries"],
+                "meta": meta,
+                "questions": public_questions,
+            }
+        )
+
+    @app.post("/api/ai-practice/<session_id>/answer")
+    def api_ai_practice_answer(session_id: str):
+        sess = store.get_ai_practice_session(session_id)
+        if not sess:
+            return jsonify({"error": "Sessao de pratica com IA nao encontrada."}), 404
+
+        body = request.get_json(silent=True) or {}
+        qid = str(body.get("question_id") or "")
+        user_answer = str(body.get("answer") or "")
+        question = next((q for q in sess["questions"] if q["id"] == qid), None)
+        if not question:
+            return jsonify({"error": "Questao nao encontrada."}), 404
+
+        ai = _build_ai_client(store, app)
+        cefr = store.get_profile()["cefr_level"]
+        graded = grade_ai_practice_answer(ai, question, user_answer, cefr)
+
+        added_to_srs = False
+        if not graded["is_correct"]:
+            due_tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+            prompt_text = (
+                question.get("sentence_pt")
+                or question.get("sentence")
+                or " ".join(question.get("tokens") or [])
+                or question["prompt_pt"]
+            )
+            item_key = f"error:ai:{session_id[:8]}:{qid}"
+            store.upsert_srs_card(
+                SRSCard(
+                    item_key=item_key,
+                    item_type="error",
+                    prompt=f"{question['prompt_pt']} ({prompt_text})",
+                    answer=graded["correct_answer"],
+                    interval_days=1,
+                    ease_factor=2.3,
+                    repetitions=0,
+                    lapses=1,
+                    due_at=due_tomorrow,
+                    context_sentence=question.get("full_sentence") or "",
+                )
+            )
+            added_to_srs = True
+
+        stored_entry = {**graded, "user_answer": user_answer, "added_to_srs": added_to_srs}
+        store.record_ai_practice_answer(session_id, qid, stored_entry, increment_srs=added_to_srs)
+        return jsonify(stored_entry)
+
+    @app.post("/api/ai-practice/<session_id>/complete")
+    def api_ai_practice_complete(session_id: str):
+        sess = store.get_ai_practice_session(session_id)
+        if not sess:
+            return jsonify({"error": "Sessao de pratica com IA nao encontrada."}), 404
+
+        total = len(sess["questions"])
+        answers = sess["answers"]
+        correct_count = sum(1 for a in answers.values() if a.get("is_correct"))
+        score = (correct_count / total) if total > 0 else 0.0
+        error_tags = sorted(
+            {
+                str(a.get("error_tag"))
+                for a in answers.values()
+                if not a.get("is_correct") and a.get("error_tag")
+            }
+        )
+        store.complete_ai_practice_session(session_id, score)
+        profile = store.record_study_day()
+        return jsonify(
+            {
+                "total": total,
+                "correct_count": correct_count,
+                "score": round(score, 4),
+                "srs_added_count": sess["srs_added_count"],
+                "error_tags": error_tags,
+                "streak_days": profile["streak_days"],
+            }
+        )
+
+    @app.get("/api/reviews/due")
+    def api_reviews_due():
+        cards = store.get_due_srs_cards()
+        return jsonify({"cards": [c.to_dict() for c in cards]})
+
+    @app.post("/api/reviews/answer")
+    def api_reviews_answer():
+        body = request.get_json(silent=True) or {}
+        item_key = str(body.get("item_key") or "")
+        is_correct = bool(body.get("is_correct"))
+        card = store.get_srs_card(item_key)
+        if not card:
+            return jsonify({"error": "Cartao nao encontrado."}), 404
+        updated = schedule_review(card, is_correct=is_correct)
+        store.upsert_srs_card(updated)
+        store.record_study_day()
+        return jsonify({"card": updated.to_dict()})
+
+    @app.get("/api/settings")
+    def api_get_settings():
+        return jsonify(store.get_settings_public())
+
+    @app.post("/api/settings")
+    def api_set_settings():
+        body = request.get_json(silent=True) or {}
+        try:
+            updated = store.set_settings(
+                api_key=body.get("api_key"),
+                gemini_api_key=body.get("gemini_api_key"),
+                ai_provider=body.get("ai_provider"),
+                ai_model=body.get("ai_model"),
+                ai_enabled=body.get("ai_enabled"),
+                clear_api_key=bool(body.get("clear_api_key")),
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(updated)
+
+    @app.post("/api/settings/test")
+    def api_test_settings():
+        body = request.get_json(silent=True) or {}
+        saved = store.get_settings_internal()
+
+        provider = str(body.get("ai_provider") or saved["ai_provider"] or "openrouter").strip().lower()
+        if provider not in {"openrouter", "gemini"}:
+            return jsonify({"valid": False, "message": f"Provedor não suportado: {provider}."}), 400
+
+        model = str(body.get("ai_model") or saved["ai_model"] or "google/gemini-2.0-flash-001").strip()
+        raw_key = body.get("api_key")
+        if raw_key is None or not str(raw_key).strip():
+            raw_key = body.get("gemini_api_key")
+        candidate_key = str(raw_key).strip() if (raw_key is not None and str(raw_key).strip()) else (saved["api_key"] or "")
+
+        if not candidate_key:
+            return jsonify({"valid": False, "message": "Informe uma chave de API para testar."}), 400
+
+        cfg = {
+            "api_key": candidate_key,
+            "ai_provider": provider,
+            "ai_model": model,
+            "ai_enabled": True,
+        }
+        factory = app.config.get("AI_CLIENT_FACTORY")
+        client = factory(cfg) if callable(factory) else AIClient(
+            api_key=candidate_key,
+            provider=provider,
+            model=model,
+        )
+        return jsonify(client.test_connection())
+
+    @app.get("/api/export")
+    def api_export():
+        return jsonify(store.export_state())
+
+    @app.post("/api/reset")
+    def api_reset():
+        store.reset_learning_state()
+        _seed_initial_vocab(store, mastered_ids=set())
+        # Reset topic target words back to unknown
+        for t in PHASE_1_TOPICS:
+            for v in t.new_vocab:
+                store.set_word_status(v.lemma, "unknown", pt_meaning=v.pt_meaning, pos=v.pos, cefr=v.cefr)
+        return jsonify({"ok": True})
+
+    return app
