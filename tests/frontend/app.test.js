@@ -1,0 +1,1046 @@
+/* Comprehensive DOM & behavior tests for static/app.js with V8 coverage via c8. */
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { describe, it } = require("node:test");
+const { JSDOM } = require("jsdom");
+
+const ROOT_DIR = path.resolve(__dirname, "../..");
+const INDEX_HTML = fs.readFileSync(path.join(ROOT_DIR, "templates/index.html"), "utf8");
+const APP_JS_PATH = path.join(ROOT_DIR, "static/app.js");
+const APP_JS_CODE = fs.readFileSync(APP_JS_PATH, "utf8");
+
+function makeAppState(overrides = {}) {
+  return {
+    profile: {
+      cefr_level: "A2+",
+      diagnostic_completed: true,
+      diagnostic_score: 3,
+      streak_days: 2,
+      last_study_date: "2026-12-28",
+    },
+    vocab_counts: { total: 400, known: 350, learning: 10, unknown: 40 },
+    due_reviews_count: 1,
+    mastered_topics_count: 1,
+    total_topics_count: 15,
+    language_mode: "pt_explanations",
+    next_topic_id: "g02_present_simple_3rd",
+    next_topic_title: "Present Simple (he/she/it)",
+    next_topic_toefl: "Academic Discussion",
+    settings: {
+      ai_provider: "openrouter",
+      ai_model: "openai/gpt-4o-mini",
+      primary_provider: "openrouter",
+      secondary_provider: "gemini",
+      has_api_key: true,
+      key_preview: "sk-o...",
+      ai_enabled: true,
+      providers: {
+        openrouter: { has_api_key: true, key_preview: "sk-o...", model: "openai/gpt-4o-mini" },
+        gemini: { has_api_key: true, key_preview: "AIza...", model: "gemini-2.5-flash" },
+      },
+    },
+    ...overrides,
+  };
+}
+
+function makeLessonsData() {
+  return {
+    phase_1: [
+      {
+        id: "g01_pronouns_be",
+        title: "Pronouns & to be",
+        module: "Modulo 1",
+        order: 1,
+        status: "mastered",
+        best_score: 1.0,
+        toefl_link: "Build a Sentence",
+        new_vocab: [{ lemma: "punctual", pt_meaning: "pontual" }],
+      },
+      {
+        id: "g02_present_simple_3rd",
+        title: "Present Simple (he/she/it)",
+        module: "Modulo 1",
+        order: 2,
+        status: "unlocked",
+        best_score: 0.5,
+        toefl_link: "Academic Discussion",
+        new_vocab: [{ lemma: "schedule", pt_meaning: "agenda" }],
+      },
+      {
+        id: "g03_locked",
+        title: "Locked Topic",
+        module: "Modulo 1",
+        order: 3,
+        status: "locked",
+        best_score: 0,
+        toefl_link: "Email",
+        new_vocab: [],
+      },
+    ],
+    phase_2_preview: [{ section: "Reading", tasks: ["Complete the Words", "Daily Life"] }],
+  };
+}
+
+function makeAnalysis(sentence = "She reads a reliable book.", status = "i_plus_1") {
+  return {
+    sentence,
+    status,
+    new_word: status === "i_plus_1" ? "reliable" : null,
+    unknown_count: status === "i_plus_1" ? 1 : status === "review" ? 0 : 2,
+    unknown_lemmas: status === "too_hard" ? ["x", "y"] : status === "i_plus_1" ? ["reliable"] : [],
+    tokens: [
+      { text: "She", is_word: true, lemma: "she", pt_meaning: "ela", is_known: true, is_i_plus_1: false, is_proper_noun: false },
+      { text: " ", is_word: false },
+      { text: "reliable", is_word: true, lemma: "reliable", pt_meaning: "confiável", is_known: false, is_i_plus_1: status === "i_plus_1", is_proper_noun: false },
+      { text: " ", is_word: false },
+      { text: "NASA", is_word: true, lemma: "nasa", pt_meaning: "", is_known: false, is_i_plus_1: false, is_proper_noun: true },
+      { text: ".", is_word: false },
+    ],
+  };
+}
+
+function flushPromises(ticks = 6) {
+  let p = Promise.resolve();
+  for (let i = 0; i < ticks; i += 1) {
+    p = p.then(() => new Promise((r) => setImmediate(r)));
+  }
+  return p;
+}
+
+async function waitForSelector(doc, selector, maxTicks = 30) {
+  for (let i = 0; i < maxTicks; i += 1) {
+    const el = doc.querySelector(selector);
+    if (el) return el;
+    await new Promise((r) => setImmediate(r));
+  }
+  return doc.querySelector(selector);
+}
+
+function createFakeTimers() {
+  let nextId = 1;
+  const tasks = new Map();
+  const fakeSetTimeout = (fn, ms) => {
+    const id = nextId++;
+    tasks.set(id, { fn, ms, interval: false });
+    return id;
+  };
+  const fakeClearTimeout = (id) => tasks.delete(id);
+  const fakeSetInterval = (fn, ms) => {
+    const id = nextId++;
+    tasks.set(id, { fn, ms, interval: true });
+    return id;
+  };
+  const fakeClearInterval = (id) => tasks.delete(id);
+  const runAll = () => {
+    for (const [id, t] of [...tasks.entries()]) {
+      if (!t.interval) {
+        tasks.delete(id);
+        t.fn();
+      }
+    }
+  };
+  const tickInterval = () => {
+    for (const t of [...tasks.values()]) {
+      if (t.interval) t.fn();
+    }
+  };
+  return { fakeSetTimeout, fakeClearTimeout, fakeSetInterval, fakeClearInterval, runAll, tickInterval, tasks };
+}
+
+function mountApp(routes = {}, options = {}) {
+  const dom = new JSDOM(INDEX_HTML, {
+    url: "http://127.0.0.1:5000/",
+    pretendToBeVisual: true,
+  });
+  const win = dom.window;
+  const doc = win.document;
+  const timers = createFakeTimers();
+
+  const fetchCalls = [];
+  const defaultRoutes = {
+    "GET /api/state": () => ({ ok: true, status: 200, json: makeAppState() }),
+    "GET /api/lessons": () => ({ ok: true, status: 200, json: makeLessonsData() }),
+    "GET /api/reviews/due": () => ({
+      ok: true,
+      status: 200,
+      json: { cards: [{ item_key: "vocab:punctual", prompt: "punctual", answer: "pontual", context_sentence: "He is punctual." }] },
+    }),
+    ...routes,
+  };
+
+  win.fetch = async (url, opts = {}) => {
+    const method = (opts.method || "GET").toUpperCase();
+    const u = String(url);
+    const keyExact = `${method} ${u}`;
+    const keyBase = `${method} ${u.split("?")[0]}`;
+    fetchCalls.push({ method, url: u, body: opts.body ? JSON.parse(opts.body) : null });
+    const handler = defaultRoutes[keyExact] || defaultRoutes[keyBase];
+    if (!handler) {
+      throw new Error(`Unexpected fetch: ${keyExact}`);
+    }
+    const resp = await handler(u, opts);
+    return {
+      ok: resp.ok !== undefined ? resp.ok : resp.status < 400,
+      status: resp.status || 200,
+      json: async () => resp.json,
+    };
+  };
+
+  win.confirm = options.confirm || (() => true);
+  win.URL.createObjectURL = () => "blob:mock-url";
+  win.URL.revokeObjectURL = () => {};
+  win.HTMLElement.prototype.getBoundingClientRect = function () {
+    return options.rect || { left: 100, top: 100, right: 180, bottom: 120, width: 80, height: 20 };
+  };
+  const origAnchorClick = win.HTMLAnchorElement.prototype.click;
+  win.HTMLAnchorElement.prototype.click = function () {
+    if (this.hasAttribute("download")) return;
+    return origAnchorClick.call(this);
+  };
+  if (options.clipboard !== undefined) {
+    Object.defineProperty(win.navigator, "clipboard", {
+      value: options.clipboard,
+      configurable: true,
+    });
+  }
+  if (options.execCommand) {
+    doc.execCommand = options.execCommand;
+  }
+
+  // Expose app code inside vm context linked to jsdom window
+  const context = vm.createContext({
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    HTMLElement: win.HTMLElement,
+    URLSearchParams: win.URLSearchParams,
+    URL: win.URL,
+    Blob: win.Blob,
+    console,
+    fetch: win.fetch,
+    setTimeout: timers.fakeSetTimeout,
+    clearTimeout: timers.fakeClearTimeout,
+    setInterval: timers.fakeSetInterval,
+    clearInterval: timers.fakeClearInterval,
+    Date,
+    Math,
+    JSON,
+    Object,
+    Array,
+    Set,
+    Map,
+    Number,
+    String,
+    Boolean,
+    Error,
+    Promise,
+  });
+
+  // Execute unmodified static/app.js with exact file path for c8 V8 coverage
+  vm.runInContext(APP_JS_CODE, context, { filename: APP_JS_PATH });
+
+  const fire = (el, type, init = {}) => {
+    const ev = new win.Event(type, { bubbles: true, cancelable: true, ...init });
+    el.dispatchEvent(ev);
+    return ev;
+  };
+  const keydown = (el, key) => {
+    const ev = new win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    el.dispatchEvent(ev);
+    return ev;
+  };
+
+  return { dom, win, doc, timers, fetchCalls, fire, keydown, context };
+}
+
+describe("Lexis i+1 frontend (static/app.js)", () => {
+  it("boots to today view with hard default difficulty, count selection, generation status, and failover badge", async () => {
+    let resolveStart;
+    const { doc, timers, fetchCalls, fire } = mountApp({
+      "POST /api/ai-practice/start": () =>
+        new Promise((res) => {
+          resolveStart = res;
+        }),
+    });
+    await flushPromises();
+
+    assert.equal(doc.getElementById("meta-level").textContent, "A2+");
+    assert.equal(doc.getElementById("ai-practice-difficulty-select").value, "hard");
+
+    // Change count to 5 and switch default to easy then back to hard
+    const countSel = doc.getElementById("ai-practice-count-select");
+    countSel.value = "5";
+    fire(countSel, "change");
+    assert.match(doc.getElementById("start-ai-practice-btn").textContent, /5 questões/);
+
+    const diffSel = doc.getElementById("ai-practice-difficulty-select");
+    diffSel.value = "easy";
+    fire(diffSel, "change");
+    diffSel.value = "hard";
+    fire(diffSel, "change");
+
+    const topicSel = doc.getElementById("ai-practice-topic-select");
+    topicSel.value = "g02_present_simple_3rd";
+    fire(topicSel, "change");
+
+    // Start AI practice -> displays live generation status with method and elapsed counter
+    doc.getElementById("start-ai-practice-btn").click();
+    assert.ok(doc.querySelector("[data-ai-gen-status]"));
+    assert.match(doc.querySelector("[data-ai-gen-status]").textContent, /5 frases/);
+    assert.match(doc.querySelector("[data-ai-gen-status]").textContent, /OpenRouter/);
+    assert.match(doc.querySelector("[data-ai-gen-status]").textContent, /Fallback automático/);
+
+    timers.tickInterval();
+    assert.equal(doc.querySelector("[data-ai-gen-elapsed]").textContent, "1s");
+
+    resolveStart({
+      ok: true,
+      status: 200,
+      json: {
+        session_id: "ais1",
+        mode: "single_topic",
+        topics: [{ id: "g02_present_simple_3rd", title: "Present Simple (he/she/it)" }],
+        meta: { provider: "gemini", model: "gemini-2.5-flash", failover_used: true, failover_reason: "openrouter: HTTP 429" },
+        questions: [
+          {
+            id: "aiq_1",
+            type: "complete_word",
+            prompt_pt: "Complete a palavra:",
+            prompt_hard_pt: "Complete a palavra:",
+            sentence: "She che___ daily.",
+            prefix: "che",
+            base_word: "check",
+            tokens_analysis: makeAnalysis("She che___ daily."),
+          },
+          {
+            id: "aiq_2",
+            type: "sentence_order",
+            prompt_pt: "Ordene:",
+            prompt_hard_pt: "Ordene as palavras:",
+            tokens: ["ready.", "is", "She"],
+            base_word: "be",
+          },
+          {
+            id: "aiq_3",
+            type: "translate_pt_en",
+            prompt_pt: "Traduza:",
+            prompt_hard_pt: "Traduza para o inglês:",
+            sentence_pt: "Ela trabalha todo dia.",
+            base_word: "work",
+          },
+          {
+            id: "aiq_4",
+            type: "error_correction",
+            prompt_pt: "Corrija:",
+            prompt_hard_pt: "Corrija a frase:",
+            sentence: "She work daily.",
+            base_word: "work",
+          },
+          {
+            id: "aiq_5",
+            type: "fill_blank",
+            prompt_pt: "Conjugue (work):",
+            prompt_hard_pt: "Complete a lacuna:",
+            sentence: "She ___ daily.",
+            base_word: "work",
+          },
+        ],
+      },
+    });
+    await flushPromises();
+
+    // Sent count=5 and topic_id
+    const startCall = fetchCalls.find((c) => c.url === "/api/ai-practice/start");
+    assert.deepEqual(startCall.body, { count: 5, topic_id: "g02_present_simple_3rd" });
+    // Badge shows actual failover AI
+    assert.match(doc.querySelector("[data-ai-method-badge]").textContent, /Gemini/);
+    // Default is HARD: base_word chip hidden!
+    assert.equal(doc.querySelector("[data-base-word-hint]"), null);
+
+    // Toggle this single question to EASY while preserving draft
+    const inp = doc.getElementById("ai-answer-input");
+    inp.value = "cks";
+    doc.querySelector('[data-set-difficulty="easy"]').click();
+    assert.ok(doc.querySelector("[data-base-word-hint]"));
+    assert.match(doc.querySelector("[data-base-word-hint]").textContent, /check/);
+    assert.equal(doc.getElementById("ai-answer-input").value, "cks");
+
+    // Toggle back to HARD hides base_word again
+    doc.querySelector('[data-set-difficulty="hard"]').click();
+    assert.equal(doc.querySelector("[data-base-word-hint]"), null);
+  });
+
+  it("handles full AI practice flow, summary controls, and error popup with Ver mais + copy", async () => {
+    const longErr = "Erro detalhado do provedor. ".repeat(15) + "FINAL_MARKER";
+    const { doc, timers, fire, keydown } = mountApp(
+      {
+        "POST /api/ai-practice/start": () => ({
+          ok: true,
+          status: 200,
+          json: {
+            session_id: "ais2",
+            mode: "smart_mix",
+            topics: [],
+            meta: { provider: "openrouter", model: "openai/gpt-4o-mini", failover_used: false },
+            questions: [
+              { id: "aiq_1", type: "complete_word", prompt_pt: "Complete:", prompt_hard_pt: "Complete a palavra:", sentence: "She che___.", prefix: "che", base_word: "check" },
+              { id: "aiq_2", type: "sentence_order", prompt_pt: "Ordene:", prompt_hard_pt: "Ordene as palavras:", tokens: ["is", "She"] },
+            ],
+          },
+        }),
+        "POST /api/ai-practice/ais2/answer": (_u, opts) => {
+          const b = JSON.parse(opts.body);
+          if (b.question_id === "aiq_1") {
+            return {
+              ok: true,
+              status: 200,
+              json: { is_correct: false, explanation: "Erro.", correct_answer: "checks", b2_rewrite: "She reviews.", source: "openrouter", added_to_srs: true, failover_used: true },
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: { is_correct: true, explanation: "OK.", correct_answer: "She is", b2_rewrite: "She is here.", source: "deterministic_fallback", added_to_srs: false },
+          };
+        },
+        "POST /api/ai-practice/ais2/complete": () => ({
+          ok: true,
+          status: 200,
+          json: { total: 2, correct_count: 1, score: 0.5, srs_added_count: 1, error_tags: ["he_she_it"], streak_days: 3 },
+        }),
+        "POST /api/settings/test": () => ({
+          ok: true,
+          status: 200,
+          json: { valid: false, provider: "openrouter", model: "openai/gpt-4o-mini", status_code: 429, message: longErr, detail: "EXTRA_DETAIL_LINE" },
+        }),
+        "GET /api/settings": () => ({ ok: true, status: 200, json: makeAppState().settings }),
+        "GET /api/settings/key": () => ({ ok: true, status: 200, json: { has_api_key: true, ai_provider: "openrouter", api_key: "sk-test" } }),
+      },
+      { clipboard: { writeText: async () => {} } }
+    );
+    await flushPromises();
+
+    // Start AI practice
+    doc.getElementById("start-ai-practice-btn").click();
+    await flushPromises();
+    const inp = doc.getElementById("ai-answer-input");
+    inp.value = "ck";
+    keydown(inp, "Enter");
+    await flushPromises();
+    assert.match(doc.body.textContent, /che \+ ck/);
+    assert.match(doc.body.textContent, /OpenRouter/);
+    doc.getElementById("next-ai-btn").click();
+
+    // Sentence order pick & remove
+    doc.querySelector('[data-ai-pick="1"]').click();
+    doc.querySelector('[data-ai-remove="0"]').click();
+    doc.querySelector('[data-ai-pick="1"]').click();
+    doc.querySelector('[data-ai-pick="0"]').click();
+    doc.getElementById("submit-ai-btn").click();
+    await flushPromises();
+    doc.getElementById("complete-ai-btn").click();
+    await flushPromises();
+
+    // Summary view controls
+    const sumCount = doc.getElementById("ai-practice-summary-count-select");
+    sumCount.value = "15";
+    fire(sumCount, "change");
+    assert.match(doc.getElementById("ai-practice-new-btn").textContent, /15 questões/);
+    const sumDiff = doc.getElementById("ai-practice-summary-difficulty-select");
+    sumDiff.value = "easy";
+    fire(sumDiff, "change");
+
+    // Go to Settings and test key -> long error shows Ver mais -> open modal & copy & close
+    doc.querySelector('[data-nav="settings"]').click();
+    const testKeyBtn = await waitForSelector(doc, "#test-key-btn");
+    testKeyBtn.click();
+    await flushPromises();
+
+    const moreBtn = doc.querySelector(".error-show-more-btn");
+    assert.ok(moreBtn);
+    moreBtn.click();
+    assert.equal(doc.getElementById("error-modal-backdrop").hidden, false);
+    assert.match(doc.getElementById("error-modal-body").textContent, /FINAL_MARKER/);
+    assert.match(doc.getElementById("error-modal-body").textContent, /EXTRA_DETAIL_LINE/);
+
+    doc.getElementById("error-modal-copy").click();
+    await flushPromises();
+    assert.equal(doc.getElementById("error-modal-copy").textContent, "Copiado!");
+    timers.runAll();
+
+    // Escape closes modal
+    keydown(doc, "Escape");
+    assert.equal(doc.getElementById("error-modal-backdrop").hidden, true);
+  });
+
+  it("handles boot failure with inline Ver mais modal", async () => {
+    const { doc } = mountApp({
+      "GET /api/state": () => ({
+        ok: false,
+        status: 500,
+        json: { error: "Falha crítica. ".repeat(20) + "BOOT_TAIL", detail: "Stack info" },
+      }),
+    });
+    await flushPromises();
+    assert.match(doc.body.textContent, /Erro ao iniciar/);
+    const btn = doc.querySelector(".error-show-more-btn");
+    assert.ok(btn);
+    btn.click();
+    assert.equal(doc.getElementById("error-modal-backdrop").hidden, false);
+    assert.match(doc.getElementById("error-modal-body").textContent, /BOOT_TAIL/);
+  });
+
+  it("covers diagnostic, lessons, curriculum, vocabulary, popover, and settings interactions", async () => {
+    let diagDone = false;
+    const { doc, timers, fire, keydown } = mountApp(
+      {
+        "GET /api/state": () => ({ ok: true, status: 200, json: makeAppState({ profile: { cefr_level: "A2", diagnostic_completed: diagDone, streak_days: 1 }, language_mode: "bilingual_en_primary" }) }),
+        "GET /api/diagnostic": () => ({
+          ok: true,
+          status: 200,
+          json: {
+            questions: [
+              { id: "d1", type: "fill_blank", toefl_link: "Grammar", prompt_pt: "P1", sentence: "She ___." },
+              { id: "d2", type: "sentence_order", toefl_link: "Order", prompt_pt: "P2", tokens: ["is", "She"] },
+              { id: "d3", type: "complete_word", toefl_link: "Spell", prompt_pt: "P3", sentence: "nec___", prefix: "nec" },
+            ],
+          },
+        }),
+        "POST /api/diagnostic/submit": () => {
+          diagDone = true;
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              score: 2,
+              total: 3,
+              cefr_level: "A2+",
+              feedback: [
+                { toefl_link: "Grammar", is_correct: true, user_answer: "is", correct_answer: "is", explanation_pt: "OK" },
+                { toefl_link: "Order", is_correct: false, user_answer: "", correct_answer: "She is", explanation_pt: "Errou" },
+              ],
+            },
+          };
+        },
+        "POST /api/lessons/g02_present_simple_3rd/start": () => ({
+          ok: true,
+          status: 200,
+          json: {
+            session_id: "ls1",
+            language_mode: "pt_explanations",
+            topic: { id: "g02_present_simple_3rd", title: "Present Simple", toefl_link: "Email", explanation: "Exp", toefl_tip: "Tip" },
+            recycled_labels: ["he/she/it"],
+            examples: [makeAnalysis("She reads daily.")],
+            exercises: [
+              { id: "e1", type: "complete_word", prompt: "Complete (check):", prompt_hard: "Complete a palavra:", sentence: "She che___.", prefix: "che", base_word: "check" },
+              { id: "e2", type: "sentence_order", prompt: "Order:", prompt_hard: "Ordene as palavras:", tokens: ["is", "She"] },
+              { id: "e3", type: "free_write", prompt: "Write:", prompt_hard: "Write:", sentence: "" },
+            ],
+          },
+        }),
+        "POST /api/lessons/g02_present_simple_3rd/extra-i1": () => ({
+          ok: true,
+          status: 200,
+          json: { sentence: "She reads a reliable book.", pt_translation: "Ela lê.", source: "gemini", failover_used: true, analysis: makeAnalysis() },
+        }),
+        "POST /api/sessions/ls1/hint": () => ({ ok: true, status: 200, json: { hint: "Use -s" } }),
+        "POST /api/sessions/ls1/answer": (_u, opts) => {
+          const b = JSON.parse(opts.body);
+          if (b.exercise_id === "e1") {
+            return {
+              ok: true,
+              status: 200,
+              json: {
+                is_correct: false,
+                used_hint: true,
+                explanation: "Erro",
+                correct_answer: "checks",
+                remedial_exercise: { id: "rem1", type: "fill_blank", remedial: true, prompt: "Reforço", prompt_hard: "Complete a lacuna:", sentence: "She ___.", base_word: "be" },
+              },
+            };
+          }
+          if (b.exercise_id === "e3") {
+            return {
+              ok: true,
+              status: 200,
+              json: {
+                is_correct: true,
+                used_hint: false,
+                explanation: "OK",
+                correct_answer: "",
+                writing_feedback: { grammar_spelling: "OK", naturalness_vocab: "OK", b2_rewrite: "Better" },
+              },
+            };
+          }
+          return { ok: true, status: 200, json: { is_correct: true, used_hint: false, explanation: "OK", correct_answer: "is" } };
+        },
+        "POST /api/sessions/ls1/complete": () => ({
+          ok: true,
+          status: 200,
+          json: { mastered: true, score: 0.85, unassisted_correct: 3, total: 4, raw_correct: 3, hints_used: 1, unlocked_topics: ["g03"], promoted_vocab: [{ lemma: "schedule", pt_meaning: "agenda" }] },
+        }),
+        "POST /api/analyze-sentence": (_u, opts) => {
+          const s = JSON.parse(opts.body).sentence;
+          if (s === "rev") return { ok: true, status: 200, json: makeAnalysis(s, "review") };
+          if (s === "hard") return { ok: true, status: 200, json: makeAnalysis(s, "too_hard") };
+          return { ok: true, status: 200, json: makeAnalysis(s, "i_plus_1") };
+        },
+        "POST /api/reviews/answer": () => ({ ok: true, status: 200, json: { ok: true } }),
+        "GET /api/vocabulary": () => ({
+          ok: true,
+          status: 200,
+          json: {
+            counts: { total: 2, known: 1, learning: 0, unknown: 1 },
+            items: [
+              { lemma: "book", pt_meaning: "livro", cefr: "A1", status: "known" },
+              { lemma: "reliable", pt_meaning: "confiável", cefr: "B1", status: "unknown" },
+            ],
+          },
+        }),
+        "POST /api/vocabulary/toggle": () => ({ ok: true, status: 200, json: { ok: true } }),
+        "GET /api/settings": () => ({ ok: true, status: 200, json: makeAppState().settings }),
+        "GET /api/settings/key": () => ({ ok: true, status: 200, json: { has_api_key: true, ai_provider: "openrouter", api_key: "sk-1" } }),
+        "POST /api/settings": () => ({ ok: true, status: 200, json: makeAppState().settings }),
+        "GET /api/export": () => ({ ok: true, status: 200, json: { profile: {} } }),
+        "POST /api/reset": () => ({ ok: true, status: 200, json: { ok: true } }),
+      },
+      { execCommand: () => true }
+    );
+    await flushPromises();
+
+    // Diagnostic flow
+    const d1 = doc.querySelector('[data-diag-input="d1"]');
+    d1.value = "is";
+    fire(d1, "input");
+    doc.querySelector('[data-diag-pick="d2"][data-token-idx="1"]').click();
+    doc.querySelector('[data-diag-remove="d2"]').click();
+    doc.querySelector('[data-diag-pick="d2"][data-token-idx="1"]').click();
+    fire(doc.getElementById("diagnostic-form"), "submit");
+    await flushPromises();
+    doc.getElementById("diag-continue-btn").click();
+    await flushPromises();
+
+    // Today: review card + quick analyze variants
+    doc.getElementById("reveal-review-btn").click();
+    doc.querySelector('[data-review-grade="1"]').click();
+    await flushPromises();
+    for (const sample of ["rev", "hard", "i1"]) {
+      doc.getElementById("quick-analyze-input").value = sample;
+      doc.getElementById("quick-analyze-btn").click();
+      await flushPromises();
+    }
+
+    // Start lesson
+    doc.getElementById("start-next-btn").click();
+    await flushPromises();
+    // Extra i+1 example + failover toast
+    doc.getElementById("extra-i1-btn").click();
+    await flushPromises();
+    // Word popover open, toggle, close
+    const tok = doc.querySelector('.word-token[data-word-lemma="reliable"]');
+    tok.click();
+    doc.getElementById("pop-toggle-btn").click();
+    await flushPromises();
+    const properTok = doc.querySelector('.word-token[data-proper="1"]');
+    keydown(properTok, "Enter");
+    assert.equal(doc.getElementById("pop-toggle-btn").hidden, true);
+    doc.getElementById("pop-close").click();
+
+    // Lesson difficulty toggle preserving draft
+    doc.getElementById("exercise-answer-input").value = "cks";
+    doc.querySelector('[data-lesson-difficulty="easy"]').click();
+    assert.equal(doc.getElementById("exercise-answer-input").value, "cks");
+    assert.ok(doc.querySelector("[data-base-word-hint]"));
+    doc.getElementById("hint-ex-btn").click();
+    await flushPromises();
+    doc.getElementById("submit-ex-btn").click();
+    await flushPromises();
+    doc.getElementById("next-ex-btn").click();
+    doc.getElementById("submit-ex-btn").click(); // remedial
+    await flushPromises();
+    doc.getElementById("next-ex-btn").click();
+    doc.querySelector('[data-builder-pick="1"]').click();
+    doc.querySelector('[data-builder-remove="0"]').click();
+    doc.querySelector('[data-builder-pick="1"]').click();
+    doc.getElementById("submit-ex-btn").click();
+    await flushPromises();
+    doc.getElementById("next-ex-btn").click();
+    doc.getElementById("exercise-answer-input").value = "She studies daily.";
+    doc.getElementById("submit-ex-btn").click();
+    await flushPromises();
+    doc.getElementById("complete-lesson-btn").click();
+    await flushPromises();
+    doc.getElementById("lesson-done-home").click();
+    await flushPromises();
+
+    // Curriculum view
+    doc.querySelector('[data-nav="curriculum"]').click();
+    const startG02 = await waitForSelector(doc, '[data-start-topic="g02_present_simple_3rd"]');
+    startG02.click();
+    const exitLesson = await waitForSelector(doc, "#exit-lesson-btn");
+    exitLesson.click();
+    await flushPromises();
+
+    // Vocabulary view: filter, sort, search, toggle
+    doc.querySelector('[data-nav="vocabulary"]').click();
+    const cefrSort = await waitForSelector(doc, '[data-vocab-sort="cefr"]');
+    cefrSort.click();
+    await flushPromises();
+    doc.querySelector('[data-vocab-sort="cefr"]').click();
+    await flushPromises();
+    doc.querySelector('[data-vocab-sort="pt_meaning"]').click();
+    await flushPromises();
+    doc.getElementById("vf-known").checked = true;
+    fire(doc.getElementById("vf-known"), "change");
+    await flushPromises();
+    const sInp = doc.getElementById("vocab-search-input");
+    sInp.value = "book";
+    fire(sInp, "input");
+    timers.runAll();
+    await flushPromises();
+    doc.querySelector("[data-vocab-toggle]").click();
+    await flushPromises();
+
+    // Settings view: switch tabs, eye toggle, priority selects, save, clear, export, reset
+    doc.querySelector('[data-nav="settings"]').click();
+    const prim = await waitForSelector(doc, "#primary-provider-select");
+    const sec = doc.getElementById("secondary-provider-select");
+    prim.value = "gemini";
+    fire(prim, "change");
+    sec.value = "gemini";
+    fire(sec, "change");
+    doc.getElementById("prov-gemini").checked = true;
+    fire(doc.getElementById("prov-gemini"), "change");
+    doc.getElementById("toggle-key-visibility").click();
+    assert.equal(doc.getElementById("ai-key-input").type, "text");
+    fire(doc.getElementById("settings-form"), "submit");
+    await flushPromises();
+    doc.getElementById("clear-key-btn").click();
+    await flushPromises();
+    doc.getElementById("export-btn").click();
+    await flushPromises();
+    doc.getElementById("reset-all-btn").click();
+    await flushPromises();
+  });
+
+  it("covers all error paths, toast interactions, clipboard fallbacks, and remaining view branches", async () => {
+    // 1. Helpers + fallback clipboard + toast pause/resume + error modal without meta + popover Escape & clamp
+    const { win, doc, timers, fire, keydown, context } = mountApp(
+      {
+        "POST /api/reviews/answer": () => ({ ok: false, status: 500, json: { error: "Review fail. ".repeat(15) + "REV_END" } }),
+        "POST /api/analyze-sentence": () => ({ ok: false, status: 500, json: { error: "Analyze fail" } }),
+        "POST /api/lessons/g02_present_simple_3rd/start": () => ({ ok: false, status: 400, json: { error: "Start lesson fail" } }),
+        "POST /api/ai-practice/start": () => ({ ok: false, status: 502, json: { error: "Start AI fail", detail: "AI detail" } }),
+        "GET /api/vocabulary": () => ({ ok: true, status: 200, json: { counts: { total: 0, known: 0, learning: 0, unknown: 0 }, items: [] } }),
+        "POST /api/vocabulary/toggle": () => ({ ok: false, status: 500, json: { error: "Toggle fail" } }),
+        "GET /api/settings": () => ({ ok: true, status: 200, json: null }),
+        "GET /api/settings/key": () => ({ ok: true, status: 200, json: { has_api_key: false, ai_provider: "openrouter", api_key: "" } }),
+        "POST /api/settings/test": () => {
+          throw new Error("Network down");
+        },
+        "POST /api/settings": () => ({ ok: false, status: 400, json: { error: "Settings fail" } }),
+        "GET /api/export": () => ({ ok: false, status: 500, json: { error: "Export fail" } }),
+        "POST /api/reset": () => ({ ok: false, status: 500, json: { error: "Reset fail" } }),
+        "GET /api/state": () => ({
+          ok: true,
+          status: 200,
+          json: makeAppState({
+            settings: {
+              ai_enabled: false,
+              has_api_key: false,
+              primary_provider: "openrouter",
+              secondary_provider: "gemini",
+              providers: { openrouter: { has_api_key: false }, gemini: { has_api_key: false } },
+            },
+          }),
+        }),
+      },
+      {
+        clipboard: {
+          writeText: async () => {
+            throw new Error("denied");
+          },
+        },
+        execCommand: () => {
+          throw new Error("no execCommand");
+        },
+        rect: { left: 100, top: 800, right: 180, bottom: 820, width: 80, height: 20 },
+      }
+    );
+    await flushPromises();
+
+    // Cover direct helper branches via vm context
+    const infoDisabled = vm.runInContext('getActiveAIMethodInfo({ ai_enabled: false })', context);
+    assert.equal(infoDisabled.isAI, false);
+    const infoSec = vm.runInContext('getActiveAIMethodInfo({ ai_enabled: true, primary_provider: "openrouter", secondary_provider: "gemini", providers: { openrouter: { has_api_key: false }, gemini: { has_api_key: true, model: "gemini-2.5-flash" } } })', context);
+    assert.equal(infoSec.provider, "gemini");
+    const infoFallbackKey = vm.runInContext('getActiveAIMethodInfo({ ai_enabled: true, primary_provider: "openrouter", secondary_provider: "none", has_api_key: true, ai_model: "m1", providers: {} })', context);
+    assert.equal(infoFallbackKey.provider, "openrouter");
+    const infoNoKey = vm.runInContext('getActiveAIMethodInfo({ ai_enabled: true, primary_provider: "openrouter", secondary_provider: "none", has_api_key: false, providers: {} })', context);
+    assert.equal(infoNoKey.isAI, false);
+    assert.match(vm.runInContext('formatGenerationResultMethod({ provider: "local" })', context), /Outro método/);
+    assert.match(vm.runInContext('formatErrorPreview("line1\\nline2", 140).preview', context), /…$/);
+    assert.equal(vm.runInContext('formatErrorPreview("short", 140).isTruncated', context), false);
+    assert.equal(vm.runInContext('renderAnnotatedTokens("plain text")', context), "plain text");
+
+    // Modal without meta + clipboard rejection + execCommand catch fallback
+    vm.runInContext('openErrorModal({ title: "T", message: "Full body" })', context);
+    assert.equal(doc.getElementById("error-modal-meta").hidden, true);
+    doc.getElementById("error-modal-copy").click();
+    await flushPromises();
+    assert.equal(doc.getElementById("error-modal-copy").textContent, "Falha ao copiar");
+    doc.getElementById("error-modal-close").click();
+
+    // Error toast hover/focus pause & resume + Ver mais button + close button
+    doc.getElementById("reveal-review-btn").click();
+    doc.querySelector('[data-review-grade="0"]').click();
+    await flushPromises();
+    const toast = doc.getElementById("toast");
+    assert.equal(toast.hidden, false);
+    fire(toast, "mouseenter");
+    fire(toast, "mouseleave");
+    fire(toast, "focusin");
+    fire(toast, "focusout");
+    const toastMore = toast.querySelector(".toast-more-btn");
+    assert.ok(toastMore);
+    toastMore.click();
+    assert.equal(doc.getElementById("error-modal-backdrop").hidden, false);
+    doc.getElementById("error-modal-ok").click();
+
+    // Quick analyze error + close toast button
+    doc.getElementById("quick-analyze-input").value = "She reads.";
+    doc.getElementById("quick-analyze-btn").click();
+    await flushPromises();
+    doc.querySelector(".toast-close-btn").click();
+    assert.equal(toast.hidden, true);
+
+    // Start lesson error
+    doc.getElementById("start-next-btn").click();
+    await flushPromises();
+
+    // aiReady=false -> goto settings button
+    doc.getElementById("goto-settings-ai-btn").click();
+    const testBtn = await waitForSelector(doc, "#test-key-btn");
+    // Input events clear previous test result
+    fire(doc.getElementById("ai-key-input"), "input");
+    fire(doc.getElementById("ai-model-input"), "input");
+    // Test key throws network error
+    testBtn.click();
+    await flushPromises();
+    assert.match(doc.getElementById("test-key-result").textContent, /Network down/);
+    // Save / clear / export / reset errors
+    fire(doc.getElementById("settings-form"), "submit");
+    await flushPromises();
+    doc.getElementById("clear-key-btn").click();
+    await flushPromises();
+    doc.getElementById("export-btn").click();
+    await flushPromises();
+    doc.getElementById("reset-all-btn").click();
+    await flushPromises();
+
+    // Trigger popover clamp & Escape close
+    const fakeTok = doc.createElement("span");
+    fakeTok.setAttribute("data-word-lemma", "reliable");
+    fakeTok.setAttribute("data-word-status", "unknown");
+    fakeTok.setAttribute("data-proper", "0");
+    doc.body.appendChild(fakeTok);
+    vm.runInContext('openPopoverForToken(document.querySelector("[data-word-lemma=reliable]"))', context);
+    vm.runInContext('startAIPractice()', context);
+    await flushPromises();
+    vm.runInContext('showToast("x")', context);
+    doc.body.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    keydown(doc, "Escape");
+    vm.runInContext('popoverEl.hidden = false', context);
+    keydown(doc, "Escape");
+    assert.equal(doc.getElementById("word-popover").hidden, true);
+    // Cover settings fallback when providers is omitted
+    vm.runInContext('state.settings = { ai_provider: "openrouter", primary_provider: "openrouter", secondary_provider: "none", ai_enabled: false, has_api_key: false }; renderSettingsView();', context);
+    assert.ok(doc.getElementById("settings-form"));
+  });
+
+  it("covers lesson errors, AI practice errors, reannotate on AI practice, valid key test, and local fallback", async () => {
+    const { doc, keydown } = mountApp({
+      "POST /api/diagnostic/submit": () => ({ ok: false, status: 400, json: { error: "Diag fail" } }),
+      "POST /api/ai-practice/start": () => ({
+        ok: true,
+        status: 200,
+        json: {
+          session_id: "ais_err",
+          mode: "smart_mix",
+          topics: [],
+          meta: { provider: "openrouter", model: "m" },
+          questions: [
+            { id: "q1", type: "translate_pt_en", prompt_pt: "Traduza:", prompt_hard_pt: "Traduza:", sentence_pt: "Ola" },
+            { id: "q2", type: "error_correction", prompt_pt: "Corrija:", prompt_hard_pt: "Corrija:", sentence: "She work.", tokens_analysis: makeAnalysis("She work.") },
+          ],
+        },
+      }),
+      "POST /api/ai-practice/ais_err/answer": () => ({ ok: false, status: 500, json: { error: "Grade fail" } }),
+      "POST /api/ai-practice/ais_err/complete": () => ({ ok: false, status: 500, json: { error: "Complete AI fail" } }),
+      "POST /api/analyze-sentence": () => ({ ok: true, status: 200, json: makeAnalysis() }),
+      "POST /api/vocabulary/toggle": () => ({ ok: true, status: 200, json: { ok: true } }),
+      "POST /api/lessons/g02_present_simple_3rd/start": () => ({
+        ok: true,
+        status: 200,
+        json: {
+          session_id: "ls_err",
+          topic: { id: "g02_present_simple_3rd", title: "T", toefl_link: "L", explanation: "E", toefl_tip: "Tip" },
+          recycled_labels: [],
+          examples: [makeAnalysis()],
+          exercises: [{ id: "ex1", type: "fill_blank", prompt: "P", prompt_hard: "Complete:", sentence: "She ___." }],
+        },
+      }),
+      "POST /api/lessons/g02_present_simple_3rd/extra-i1": () => ({
+        ok: true,
+        status: 200,
+        json: { sentence: "Fallback.", pt_translation: "PT", source: "local_fallback", analysis: makeAnalysis() },
+      }),
+      "POST /api/sessions/ls_err/hint": () => ({ ok: false, status: 500, json: { error: "Hint fail" } }),
+      "POST /api/sessions/ls_err/answer": () => ({ ok: false, status: 500, json: { error: "Answer fail" } }),
+      "POST /api/sessions/ls_err/complete": () => ({ ok: false, status: 500, json: { error: "Complete fail" } }),
+      "GET /api/settings": () => ({ ok: true, status: 200, json: makeAppState().settings }),
+      "GET /api/settings/key": () => ({ ok: true, status: 200, json: { has_api_key: true, ai_provider: "openrouter", api_key: "sk-ok" } }),
+      "POST /api/settings/test": () => ({ ok: true, status: 200, json: { valid: true, message: "OK 120ms" } }),
+    });
+    await flushPromises();
+
+    // Start AI practice -> q1 (translate_pt_en) -> grade fail
+    doc.getElementById("start-ai-practice-btn").click();
+    await flushPromises();
+    doc.getElementById("submit-ai-btn").click();
+    await flushPromises();
+    // Advance to q2 (error_correction) with token click -> reannotate AI practice
+    // First navigate to lesson for lesson errors + Enter submit + local_fallback
+    doc.getElementById("exit-ai-btn").click();
+    await flushPromises();
+    doc.getElementById("start-next-btn").click();
+    await flushPromises();
+    doc.getElementById("extra-i1-btn").click();
+    await flushPromises();
+    assert.match(doc.body.textContent, /banco local validado i\+1/);
+    doc.getElementById("hint-ex-btn").click();
+    await flushPromises();
+    keydown(doc.getElementById("exercise-answer-input"), "Enter");
+    await flushPromises();
+
+    // Valid key test in Settings
+    doc.querySelector('[data-nav="settings"]').click();
+    const tBtn = await waitForSelector(doc, "#test-key-btn");
+    tBtn.click();
+    await flushPromises();
+    assert.match(doc.getElementById("test-key-result").textContent, /Chave válida/);
+  });
+
+  it("covers remaining complete/reannotate/popover error branches", async () => {
+    const { doc, context } = mountApp({
+      "POST /api/ai-practice/start": () => ({
+        ok: true,
+        status: 200,
+        json: {
+          session_id: "ais_r",
+          mode: "smart_mix",
+          topics: [],
+          meta: { provider: "openrouter", model: "m" },
+          questions: [
+            { id: "q1", type: "error_correction", prompt_pt: "Corrija:", prompt_hard_pt: "Corrija:", sentence: "She work.", tokens_analysis: makeAnalysis("She work.") },
+          ],
+        },
+      }),
+      "POST /api/ai-practice/ais_r/answer": () => ({ ok: true, status: 200, json: { is_correct: true, explanation: "ok", correct_answer: "She works.", source: "openrouter" } }),
+      "POST /api/ai-practice/ais_r/complete": () => ({ ok: false, status: 500, json: { error: "Complete AI err" } }),
+      "POST /api/analyze-sentence": () => ({ ok: true, status: 200, json: makeAnalysis() }),
+      "POST /api/vocabulary/toggle": (_u, opts) => {
+        if (JSON.parse(opts.body).status === "unknown") {
+          return { ok: false, status: 500, json: { error: "Toggle pop fail" } };
+        }
+        return { ok: true, status: 200, json: { ok: true } };
+      },
+      "POST /api/lessons/g02_present_simple_3rd/start": () => ({
+        ok: true,
+        status: 200,
+        json: {
+          session_id: "ls_r",
+          topic: { id: "g02_present_simple_3rd", title: "T", toefl_link: "L", explanation: "E", toefl_tip: "Tip" },
+          recycled_labels: [],
+          examples: [makeAnalysis()],
+          exercises: [{ id: "ex1", type: "fill_blank", prompt: "P", prompt_hard: "Complete:", sentence: "She ___." }],
+        },
+      }),
+      "POST /api/lessons/g02_present_simple_3rd/extra-i1": () => ({ ok: false, status: 500, json: { error: "Extra fail" } }),
+      "POST /api/sessions/ls_r/answer": () => ({ ok: true, status: 200, json: { is_correct: true, used_hint: false, explanation: "ok", correct_answer: "is" } }),
+      "POST /api/sessions/ls_r/complete": () => ({ ok: false, status: 500, json: { error: "Complete lesson err" } }),
+      "GET /api/vocabulary": () => ({
+        ok: true,
+        status: 200,
+        json: { counts: { total: 1, known: 1, learning: 0, unknown: 0 }, items: [{ lemma: "book", pt_meaning: "livro", cefr: "A1", status: "known" }] },
+      }),
+      "GET /api/diagnostic": () => ({ ok: true, status: 200, json: { questions: [{ id: "d1", type: "fill_blank", toefl_link: "G", prompt_pt: "P", sentence: "S" }] } }),
+      "POST /api/diagnostic/submit": () => ({ ok: false, status: 400, json: { error: "Diag err" } }),
+      "GET /api/settings": () => ({ ok: true, status: 200, json: makeAppState().settings }),
+      "GET /api/settings/key": () => ({ ok: true, status: 200, json: { has_api_key: false, ai_provider: "openrouter", api_key: "" } }),
+    });
+    await flushPromises();
+
+    // AI practice q1 -> reannotate on popover toggle (status=known succeeds) -> answer -> complete fails
+    doc.getElementById("start-ai-practice-btn").click();
+    await flushPromises();
+    doc.querySelector('.word-token[data-word-lemma="reliable"]').click();
+    doc.getElementById("pop-toggle-btn").click();
+    await flushPromises();
+    doc.getElementById("submit-ai-btn").click();
+    await flushPromises();
+    doc.getElementById("complete-ai-btn").click();
+    await flushPromises();
+    // Re-generate error from summary view (covers renderAIPracticeView while loading)
+    doc.getElementById("exit-ai-btn").click();
+    await flushPromises();
+
+    // Lesson extra-i1 fail + complete fail
+    doc.getElementById("start-next-btn").click();
+    await flushPromises();
+    doc.getElementById("extra-i1-btn").click();
+    await flushPromises();
+    doc.getElementById("submit-ex-btn").click();
+    await flushPromises();
+    doc.getElementById("complete-lesson-btn").click();
+    await flushPromises();
+
+    // Vocabulary toggle fail + popover toggle fail
+    doc.querySelector('[data-nav="vocabulary"]').click();
+    const vbtn = await waitForSelector(doc, "[data-vocab-toggle]");
+    vbtn.click();
+    await flushPromises();
+
+    // Trigger popover toggle while on vocabulary view (covers lines 599-600)
+    vm.runInContext('state.popoverTarget = { lemma: "reliable", isKnown: false }', context);
+    doc.getElementById("pop-toggle-btn").click();
+    await flushPromises();
+    // Trigger popover toggle error (known -> unknown fails)
+    vm.runInContext('state.popoverTarget = { lemma: "book", isKnown: true }', context);
+    doc.getElementById("pop-toggle-btn").click();
+    await flushPromises();
+
+    // Diagnostic submit error
+    doc.querySelector('[data-nav="settings"]').click();
+    await waitForSelector(doc, "#redo-diag-btn");
+    doc.getElementById("redo-diag-btn").click();
+    const dform = await waitForSelector(doc, "#diagnostic-form");
+    dform.dispatchEvent(new doc.defaultView.Event("submit", { bubbles: true, cancelable: true }));
+    await flushPromises();
+
+    // Cover startAIPractice error path + loading render while on ai_practice summary
+    vm.runInContext('state.view = "ai_practice"; state.activeAIPractice = { session_id: "s", questions: [], responses: {}, summary: { total: 1, correct_count: 1, score: 1, srs_added_count: 0, streak_days: 1, error_tags: [] }, meta: { provider: "openrouter", model: "m" } };', context);
+    vm.runInContext('startAIPractice(null, 5)', context);
+    await flushPromises();
+    // Cover Escape closing error modal when open
+    vm.runInContext('openErrorModal({ title: "T", message: "M" })', context);
+    doc.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(doc.getElementById("error-modal-backdrop").hidden, true);
+    // Cover startAIPractice fail directly
+    vm.runInContext('startAIPractice(null, 5)', context);
+    await flushPromises();
+  });
+});

@@ -86,6 +86,7 @@ class Exercise:
     hint_en: str = ""
     tokens: List[str] = field(default_factory=list)
     prefix: str = ""
+    base_word: str = ""
     target_word: str = ""
     difficulty: int = 1
     remedial: bool = False
@@ -94,16 +95,43 @@ class Exercise:
 
     def to_public_dict(self, language_mode: str = "pt_explanations") -> Dict[str, Any]:
         prompt = self.prompt_en if language_mode == "bilingual_en_primary" else self.prompt_pt
+        hard_prompts_pt = {
+            "fill_blank": "Complete a lacuna:",
+            "complete_word": "Complete a palavra:",
+            "error_correction": "Corrija a frase:",
+            "sentence_order": "Ordene as palavras:",
+        }
+        hard_prompts_en = {
+            "fill_blank": "Complete the blank:",
+            "complete_word": "Complete the word:",
+            "error_correction": "Correct the sentence:",
+            "sentence_order": "Put the words in order:",
+        }
+        base_word = (self.base_word or "").strip()
+        if not base_word and self.type in {"complete_word", "fill_blank"}:
+            expected = (self.expected_answer or "").strip()
+            if expected and " " not in expected:
+                from tutor.tokenizer import lemmatize
+
+                base_word = lemmatize(expected)
+
+        prompt_hard_pt = hard_prompts_pt.get(self.type, self.prompt_pt)
+        prompt_hard_en = hard_prompts_en.get(self.type, self.prompt_en)
+        prompt_hard = prompt_hard_en if language_mode == "bilingual_en_primary" else prompt_hard_pt
         return {
             "id": self.id,
             "type": self.type,
             "prompt": prompt,
             "prompt_pt": self.prompt_pt,
             "prompt_en": self.prompt_en,
+            "prompt_hard": prompt_hard,
+            "prompt_hard_pt": prompt_hard_pt,
+            "prompt_hard_en": prompt_hard_en,
             "sentence": self.sentence,
             "grammar_tags": self.grammar_tags,
             "tokens": self.tokens,
             "prefix": self.prefix,
+            "base_word": base_word,
             "target_word": self.target_word,
             "difficulty": self.difficulty,
             "remedial": self.remedial,

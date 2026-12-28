@@ -3,6 +3,7 @@
 import json
 import re
 import time
+import urllib.parse
 from typing import Dict, Optional, Set
 
 import httpx
@@ -69,10 +70,39 @@ class AIClient:
         self.last_status_code: Optional[int] = None
         self.last_failed: bool = False
         self.last_error_reason: str = ""
+        self.last_error_detail: str = ""
         self.last_used_provider: str = self.provider
         self.last_used_model: str = self.model
         self.used_failover: bool = False
         self.failover_reason: str = ""
+
+    def _scrub_secret(self, text: str) -> str:
+        raw = str(text or "")
+        if not raw or not self.api_key:
+            return raw
+        cleaned = raw.replace(self.api_key, "[oculta]")
+        encoded = urllib.parse.quote(self.api_key, safe="")
+        if encoded and encoded != self.api_key:
+            cleaned = cleaned.replace(encoded, "[oculta]")
+        return cleaned
+
+    def _extract_error_detail(self, resp: httpx.Response) -> str:
+        detail = ""
+        try:
+            err_json = resp.json()
+            if isinstance(err_json, dict):
+                err_obj = err_json.get("error")
+                if isinstance(err_obj, dict) and err_obj.get("message"):
+                    detail = str(err_obj["message"])
+                elif isinstance(err_obj, str) and err_obj.strip():
+                    detail = err_obj
+                elif isinstance(err_json.get("message"), str) and err_json["message"].strip():
+                    detail = err_json["message"]
+        except Exception:
+            text = (resp.text or "").strip()
+            if text and not text.startswith("<"):
+                detail = text
+        return self._scrub_secret(detail).strip()
 
     @property
     def is_configured(self) -> bool:
@@ -117,7 +147,7 @@ class AIClient:
                         },
                     )
             latency_ms = int((time.monotonic() - start) * 1000)
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
             latency_ms = int((time.monotonic() - start) * 1000)
             return {
                 "valid": False,
@@ -126,6 +156,7 @@ class AIClient:
                 "status_code": None,
                 "latency_ms": latency_ms,
                 "message": "Falha de rede ou tempo esgotado ao contatar o provedor.",
+                "detail": self._scrub_secret(str(exc)).strip(),
             }
 
         status = resp.status_code
@@ -140,14 +171,7 @@ class AIClient:
                 "message": f"Conexão válida com {label} ({self.model}, {latency_ms} ms).",
             }
 
-        detail = ""
-        try:
-            err_json = resp.json()
-            err_obj = err_json.get("error") if isinstance(err_json, dict) else None
-            if isinstance(err_obj, dict) and err_obj.get("message"):
-                detail = str(err_obj["message"]).replace(self.api_key, "[oculta]")
-        except Exception:
-            detail = ""
+        detail = self._extract_error_detail(resp)
 
         if status in {401, 403}:
             msg = "Chave de API inválida ou sem permissão."
@@ -163,7 +187,7 @@ class AIClient:
             msg = f"Erro retornado pelo provedor (HTTP {status})."
 
         if detail and status not in {401, 402, 403}:
-            msg = f"{msg} Detalhe: {detail[:180]}"
+            msg = f"{msg} Detalhe: {detail}"
 
         return {
             "valid": False,
@@ -172,12 +196,14 @@ class AIClient:
             "status_code": status,
             "latency_ms": latency_ms,
             "message": msg,
+            "detail": detail,
         }
 
     def _call_json(self, prompt: str, timeout: Optional[float] = None) -> Optional[Dict]:
         self.last_status_code = None
         self.last_failed = False
         self.last_error_reason = ""
+        self.last_error_detail = ""
         if not self.api_key:
             self.last_failed = True
             self.last_error_reason = "missing_key"
@@ -230,10 +256,12 @@ class AIClient:
             self.last_status_code = exc.response.status_code
             self.last_failed = True
             self.last_error_reason = f"HTTP {exc.response.status_code}"
+            self.last_error_detail = self._extract_error_detail(exc.response)
             return None
-        except Exception:
+        except Exception as exc:
             self.last_failed = True
             self.last_error_reason = "network_error"
+            self.last_error_detail = self._scrub_secret(str(exc)).strip()
             return None
 
     def generate_extra_i1(
@@ -342,21 +370,23 @@ class AIClient:
             f"Topics to cover: [{topics_text}]. "
             f"Recycle these mastered grammar tags naturally: [{recycled_text}]. "
             f"Prioritize weak error tags: [{errors_text}]. "
-            f"Allowed question types (distribute evenly): [{types_text}]. "
+            f"Allowed question types (include EVERY type at least once, distribute evenly, and vary the order): [{types_text}]. "
             f"STRICT i+1 RULE: Each question's complete English sentence ('full_sentence') must use ONLY words "
             f"from this known vocabulary list [{vocab_sample}] plus at most ONE unknown word (prefer target words: [{targets_text}]). "
             f"{avoid_clause}"
             "Keep sentences short, natural, and varied (avoid memorized textbook clichés). "
             "Field requirements per type: "
-            "- fill_blank: sentence with '___', full_sentence, expected_answer (single word). "
-            "- translate_pt_en: sentence_pt (Brazilian Portuguese), full_sentence (natural English translation), expected_answer (same as full_sentence). "
-            "- error_correction: sentence (with ONE clear grammar/spelling error), full_sentence (corrected), expected_answer (same as full_sentence). "
+            "- fill_blank: sentence with '___', base_word (dictionary/base form of expected_answer, e.g. 'work' for 'works' or 'be' for 'is'), full_sentence, expected_answer (single word). "
+            "- translate_pt_en: sentence_pt (Brazilian Portuguese), base_word (optional single key English base word), full_sentence (natural English translation), expected_answer (same as full_sentence). "
+            "- error_correction: sentence (with ONE clear grammar/spelling error), base_word (optional base form of the word to fix), full_sentence (corrected), expected_answer (same as full_sentence). "
             "- sentence_order: tokens (shuffled array of words with final punctuation attached to the last word), full_sentence, expected_answer (same as full_sentence). "
-            "- complete_word: sentence (with prefix + underscores like 'sch_____'), prefix (first 2-3 letters), full_sentence, expected_answer (full word). "
+            "- complete_word: sentence (with prefix + underscores like 'che___'), prefix (first 2-3 letters), base_word (base/dictionary form of the word, e.g. 'check' for 'checks' or 'rely' for 'reliable'), full_sentence, expected_answer (exact target word as it appears in the sentence, e.g. 'checks'). "
+            "Do NOT put base_word or the expected answer inside prompt_pt (keep prompt_pt neutral like 'Complete a palavra:' or 'Complete a lacuna:', because the UI shows base_word in Easy mode and hides it in Hard mode). "
             "Every item MUST include: id (q1..qN), type, topic_id, prompt_pt (direct Portuguese instruction), full_sentence, expected_answer, grammar_tags (array), explanation_pt (concise technical explanation in Portuguese, no emojis, no generic praise). "
             "Respond strictly as JSON: {\"questions\": [ ... ]}."
         )
-        parsed = self._call_json(llm_prompt, timeout=25.0)
+        req_timeout = max(25.0, min(60.0, 15.0 + count * 1.5))
+        parsed = self._call_json(llm_prompt, timeout=req_timeout)
         if parsed and isinstance(parsed.get("questions"), list):
             return parsed["questions"]
         return None
@@ -371,14 +401,34 @@ class AIClient:
         if not self.is_configured:
             return None
 
+        qtype = question.get("type")
+        raw_ans = (user_answer or "").strip()
+        complete_word_clause = ""
+        if qtype == "complete_word":
+            prefix = str(question.get("prefix") or "").strip()
+            base_word = str(question.get("base_word") or "").strip()
+            if prefix and raw_ans:
+                completed = raw_ans if raw_ans.lower().startswith(prefix.lower()) else f"{prefix}{raw_ans}"
+            else:
+                completed = raw_ans
+            complete_word_clause = (
+                f"Base word shown to student: {base_word or '(not specified)'}. "
+                f"Prefix already shown before the input box: '{prefix}'. "
+                f"Student typed completion: '{raw_ans}'. "
+                f"Resulting complete word (prefix + typed suffix, or full word if already prefixed): '{completed}'. "
+                "IMPORTANT for complete_word: evaluate the 'Resulting complete word' against the Reference answer. "
+                "Do NOT mark the student wrong just because they typed only the missing letters after the shown prefix. "
+            )
+
         llm_prompt = (
             "You are a direct, technical, objective English tutor (no emojis, no generic praise, never mark wrong or partial answers as correct). "
             f"Student CEFR level: {cefr_level}. "
-            f"Question type: {question.get('type')}. "
+            f"Question type: {qtype}. "
             f"Instruction (PT): {question.get('prompt_pt')}. "
             f"Prompt shown: {question.get('sentence_pt') or question.get('sentence') or ' '.join(question.get('tokens', []))}. "
             f"Reference answer: {question.get('expected_answer')}. "
-            f"Student answer: {user_answer}. "
+            f"Student answer: {raw_ans}. "
+            f"{complete_word_clause}"
             "Accept valid equivalent English answers (e.g., natural synonyms or contractions) ONLY if grammatically and semantically accurate. "
             "Explain errors in Brazilian Portuguese pointing out WHY (grammar, word order, spelling, or context). "
             "Provide a natural B2 rewrite in English in 'b2_rewrite'. "
@@ -414,11 +464,23 @@ class FailoverAIClient:
     def is_configured(self) -> bool:
         return bool(self.primary.is_configured or (self.secondary and self.secondary.is_configured))
 
+    @property
+    def last_error_detail(self) -> str:
+        parts = []
+        if self.primary.last_failed and self.primary.last_error_detail:
+            parts.append(f"{self.primary.provider}: {self.primary.last_error_detail}")
+        if self.secondary and self.secondary.last_failed and self.secondary.last_error_detail:
+            parts.append(f"{self.secondary.provider}: {self.secondary.last_error_detail}")
+        return "\n".join(parts)
+
     def _reset_tracking(self) -> None:
         self.last_used_provider = self.primary.provider
         self.last_used_model = self.primary.model
         self.used_failover = False
         self.failover_reason = ""
+        if self.secondary:
+            self.secondary.last_failed = False
+            self.secondary.last_error_detail = ""
 
     def _should_failover_extra(self, res: Dict) -> bool:
         return (

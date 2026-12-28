@@ -583,6 +583,18 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
 
         body = request.get_json(silent=True) or {}
         selected_topic_id = (body.get("topic_id") or "").strip() or None
+        raw_count = body.get("count", 10)
+        if raw_count is None or raw_count == "":
+            question_count = 10
+        elif isinstance(raw_count, bool):
+            return jsonify({"error": "Quantidade de questoes invalida. Escolha um numero entre 1 e 30."}), 400
+        else:
+            try:
+                question_count = int(raw_count)
+            except (TypeError, ValueError):
+                return jsonify({"error": "Quantidade de questoes invalida. Escolha um numero entre 1 e 30."}), 400
+            if not (1 <= question_count <= 30):
+                return jsonify({"error": "Quantidade de questoes invalida. Escolha um numero entre 1 e 30."}), 400
 
         _prog, mastered, in_progress = _topic_status_sets(store)
         statuses = compute_topic_statuses(PHASE_1_TOPICS, mastered, in_progress)
@@ -602,9 +614,13 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
         known = store.get_known_words()
         translations = _build_translations(store)
         try:
-            questions, meta = generate_practice_batch(ai, scope, known, count=10, max_retries=1)
+            questions, meta = generate_practice_batch(ai, scope, known, count=question_count, max_retries=1)
         except Exception as exc:
-            return jsonify({"error": f"Falha ao gerar questoes com IA: {exc}"}), 502
+            detail = getattr(ai, "last_error_detail", "")
+            payload = {"error": f"Falha ao gerar questoes com IA: {exc}"}
+            if detail:
+                payload["detail"] = detail
+            return jsonify(payload), 502
 
         if not questions:
             return jsonify({"error": "A IA nao retornou questoes validas na regra i+1. Tente novamente."}), 502

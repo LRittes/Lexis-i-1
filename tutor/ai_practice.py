@@ -1,11 +1,12 @@
 """AI-generated 10-question practice sessions with strict local i+1 validation and SRS error tracking."""
 
+import random
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from tutor.ai_client import AIClient
 from tutor.models import Exercise, Topic
 from tutor.evaluator import evaluate_exercise
-from tutor.tokenizer import analyze_sentence
+from tutor.tokenizer import analyze_sentence, lemmatize
 
 AI_PRACTICE_TYPES = (
     "fill_blank",
@@ -17,6 +18,14 @@ AI_PRACTICE_TYPES = (
 
 # Reserved for Etapa 2B (audio dictation / listening)
 FUTURE_PRACTICE_TYPES = ("audio_dictation",)
+
+HARD_PROMPTS_PT: Dict[str, str] = {
+    "fill_blank": "Complete a lacuna:",
+    "complete_word": "Complete a palavra:",
+    "error_correction": "Corrija a frase:",
+    "translate_pt_en": "Traduza para o inglês:",
+    "sentence_order": "Ordene as palavras:",
+}
 
 
 def build_practice_scope(
@@ -100,14 +109,36 @@ def validate_ai_question_i1(
     full_sentence = str(question.get("full_sentence") or "").strip()
     if not full_sentence:
         full_sentence = expected if qtype in {"translate_pt_en", "error_correction", "sentence_order"} else str(question.get("sentence") or "").strip()
-    if not full_sentence:
-        return False, "missing_full_sentence", []
 
     analysis = analyze_sentence(full_sentence, known_words)
     if analysis.unknown_count > 1:
         return False, "too_hard", analysis.unknown_lemmas
 
     return True, "", []
+
+
+def _resolve_base_word(question: Dict[str, Any]) -> str:
+    """Return explicit base_word or derive the dictionary lemma for complete_word/fill_blank items."""
+    explicit = str(question.get("base_word") or "").strip()
+    if explicit:
+        return explicit
+    qtype = str(question.get("type") or "").strip()
+    if qtype in {"complete_word", "fill_blank"}:
+        expected = str(question.get("expected_answer") or "").strip()
+        if expected and " " not in expected:
+            return lemmatize(expected)
+    return ""
+
+
+def assemble_complete_word(prefix: str, user_answer: str) -> str:
+    """Combine prefix and typed suffix unless the learner already typed the full prefixed word."""
+    raw = (user_answer or "").strip()
+    pref = (prefix or "").strip()
+    if not raw or not pref:
+        return raw
+    if raw.lower().startswith(pref.lower()):
+        return raw
+    return f"{pref}{raw}"
 
 
 def _normalize_question(raw: Dict[str, Any], index: int) -> Dict[str, Any]:
@@ -125,11 +156,41 @@ def _normalize_question(raw: Dict[str, Any], index: int) -> Dict[str, Any]:
         "sentence_pt": str(raw.get("sentence_pt") or ""),
         "tokens": list(raw.get("tokens") or []),
         "prefix": str(raw.get("prefix") or ""),
+        "base_word": _resolve_base_word(raw),
         "full_sentence": full_sentence,
         "expected_answer": expected,
         "grammar_tags": list(raw.get("grammar_tags") or []),
         "explanation_pt": str(raw.get("explanation_pt") or ""),
     }
+
+
+def _shuffle_questions_varied(
+    questions: List[Dict[str, Any]],
+    rng: random.Random,
+) -> List[Dict[str, Any]]:
+    """Randomly shuffle questions while avoiding adjacent items of the same type when possible."""
+    if len(questions) <= 1:
+        return [dict(q, id=f"aiq_{i + 1}") for i, q in enumerate(questions)]
+
+    # Check if a non-adjacent arrangement is mathematically possible (max count <= ceil(n/2))
+    type_counts: Dict[str, int] = {}
+    for q in questions:
+        qt = q.get("type", "")
+        type_counts[qt] = type_counts.get(qt, 0) + 1
+    can_separate = max(type_counts.values()) <= (len(questions) + 1) // 2
+
+    best = list(questions)
+    rng.shuffle(best)
+
+    if can_separate:
+        candidate = list(questions)
+        for _ in range(40):
+            rng.shuffle(candidate)
+            if all(candidate[i].get("type") != candidate[i + 1].get("type") for i in range(len(candidate) - 1)):
+                best = candidate
+                break
+
+    return [dict(q, id=f"aiq_{i + 1}") for i, q in enumerate(best)]
 
 
 def generate_practice_batch(
@@ -138,10 +199,15 @@ def generate_practice_batch(
     known_words: Set[str],
     count: int = 10,
     max_retries: int = 1,
+    rng: Optional[random.Random] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Generate a batch of AI questions, validate strict i+1, and retry only rejected slots."""
+    """Generate a batch of AI questions, validate strict i+1, retry rejected slots, and randomize order."""
     if not client.is_configured:
         raise ValueError("Configure e ative sua chave da OpenRouter ou Gemini em Configuracoes.")
+
+    rand = rng if rng is not None else random.Random()
+    initial_types = list(AI_PRACTICE_TYPES)
+    rand.shuffle(initial_types)
 
     initial_raw = client.generate_practice_questions(
         count=count,
@@ -150,7 +216,7 @@ def generate_practice_batch(
         target_words=scope["target_words"],
         recycled_tags=scope["recycled_tags"],
         error_tags=scope["error_tags"],
-        required_types=list(AI_PRACTICE_TYPES),
+        required_types=initial_types,
     )
     if not initial_raw:
         raise RuntimeError("Nao foi possivel gerar as questoes com o provedor de IA configurado.")
@@ -173,6 +239,7 @@ def generate_practice_batch(
         needed = count - len(accepted)
         present_types = {q["type"] for q in accepted}
         preferred_types = [t for t in AI_PRACTICE_TYPES if t not in present_types] or list(AI_PRACTICE_TYPES)
+        rand.shuffle(preferred_types)
         retry_raw = client.generate_practice_questions(
             count=needed,
             topic_summaries=scope["topic_summaries"],
@@ -191,6 +258,45 @@ def generate_practice_batch(
                 accepted.append(_normalize_question(item, len(accepted)))
             else:
                 rejected_words.update(bad_lemmas)
+
+    # If the batch is full but the LLM omitted one or more question types, request and swap in missing types.
+    missing_types = [t for t in AI_PRACTICE_TYPES if t not in {q["type"] for q in accepted}]
+    if count >= len(AI_PRACTICE_TYPES) and missing_types and retries_used < max_retries:
+        retries_used += 1
+        rand.shuffle(missing_types)
+        fill_raw = client.generate_practice_questions(
+            count=len(missing_types),
+            topic_summaries=scope["topic_summaries"],
+            known_words=known_words,
+            target_words=scope["target_words"],
+            recycled_tags=scope["recycled_tags"],
+            error_tags=scope["error_tags"],
+            required_types=missing_types,
+            avoid_words=sorted(rejected_words),
+        )
+        if fill_raw:
+            for item in fill_raw:
+                ok, _reason, bad_lemmas = validate_ai_question_i1(item, known_words)
+                if not ok:
+                    rejected_words.update(bad_lemmas)
+                    continue
+                new_q = _normalize_question(item, len(accepted))
+                if new_q["type"] not in missing_types:
+                    continue
+                counts: Dict[str, int] = {}
+                for q in accepted:
+                    counts[q["type"]] = counts.get(q["type"], 0) + 1
+                replace_idx = next(
+                    (idx for idx in range(len(accepted) - 1, -1, -1) if counts.get(accepted[idx]["type"], 0) > 1),
+                    None,
+                )
+                if replace_idx is not None:
+                    accepted[replace_idx] = new_q
+                    missing_types.remove(new_q["type"])
+                if not missing_types:
+                    break
+
+    accepted = _shuffle_questions_varied(accepted, rand)
 
     meta = {
         "requested": count,
@@ -211,18 +317,21 @@ def to_public_practice_question(
     translations: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Strip expected answers and attach i+1 clickable token analysis for English sentences."""
+    qtype = question["type"]
     public: Dict[str, Any] = {
         "id": question["id"],
-        "type": question["type"],
+        "type": qtype,
         "topic_id": question.get("topic_id", ""),
         "prompt_pt": question["prompt_pt"],
+        "prompt_hard_pt": HARD_PROMPTS_PT.get(qtype, "Complete a questão:"),
         "sentence": question.get("sentence", ""),
         "sentence_pt": question.get("sentence_pt", ""),
         "tokens": question.get("tokens", []),
         "prefix": question.get("prefix", ""),
+        "base_word": _resolve_base_word(question),
         "grammar_tags": question.get("grammar_tags", []),
     }
-    if question["type"] in {"fill_blank", "error_correction", "complete_word"} and question.get("sentence"):
+    if qtype in {"fill_blank", "error_correction", "complete_word"} and question.get("sentence"):
         # Mask blank underscores while annotating surrounding words
         public["tokens_analysis"] = analyze_sentence(
             question["sentence"], known_words, translations=translations
@@ -238,10 +347,17 @@ def grade_ai_practice_answer(
 ) -> Dict[str, Any]:
     """Grade an AI practice answer with AI first, falling back to deterministic check on failure."""
     raw_ans = (user_answer or "").strip()
+    is_complete_word = question.get("type") == "complete_word"
+    prefix = str(question.get("prefix") or "").strip()
+    evaluated_answer = assemble_complete_word(prefix, raw_ans) if is_complete_word else raw_ans
+    question_with_base = (
+        {**question, "base_word": _resolve_base_word(question)} if is_complete_word else question
+    )
+
     if client.is_configured and raw_ans:
-        ai_res = client.grade_practice_answer(question, raw_ans, cefr_level)
+        ai_res = client.grade_practice_answer(question_with_base, raw_ans, cefr_level)
         if ai_res is not None:
-            return {
+            out = {
                 "is_correct": ai_res["is_correct"],
                 "explanation": ai_res["explanation_pt"],
                 "correct_answer": ai_res["corrected_answer"],
@@ -251,6 +367,9 @@ def grade_ai_practice_answer(
                 "failover_used": bool(getattr(client, "used_failover", False)),
                 "failover_reason": str(getattr(client, "failover_reason", "")),
             }
+            if is_complete_word:
+                out["evaluated_answer"] = evaluated_answer
+            return out
 
     # Safe deterministic fallback
     mapped_type = "error_correction" if question["type"] == "translate_pt_en" else question["type"]
@@ -263,11 +382,12 @@ def grade_ai_practice_answer(
         expected_answer=question["expected_answer"],
         explanation_pt=question.get("explanation_pt") or "Compare sua resposta com a frase de referencia.",
         grammar_tags=question.get("grammar_tags", []),
-        prefix=question.get("prefix", ""),
+        prefix=prefix,
+        base_word=_resolve_base_word(question),
         tokens=question.get("tokens", []),
     )
     det = evaluate_exercise(ex, raw_ans)
-    return {
+    out = {
         "is_correct": det.is_correct,
         "explanation": det.explanation,
         "correct_answer": det.correct_answer,
@@ -275,3 +395,6 @@ def grade_ai_practice_answer(
         "error_tag": (question.get("grammar_tags") or ["general"])[0],
         "source": "deterministic_fallback",
     }
+    if is_complete_word:
+        out["evaluated_answer"] = evaluated_answer
+    return out

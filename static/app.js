@@ -14,7 +14,10 @@ const state = {
   activeLesson: null, // { session_id, topic, recycled_labels, examples, exercises, currentIndex, answers, hints, remedialAdded, summary }
   activeAIPractice: null, // { session_id, mode, topics, meta, questions, currentIndex, responses, summary }
   aiPracticeTopicFilter: "",
+  aiPracticeCount: 10,
+  practiceDifficulty: "hard",
   aiPracticeLoading: false,
+  aiPracticeElapsedSec: 0,
   builderSelected: [],
   extraExample: null,
   vocabFilter: "all",
@@ -32,8 +35,168 @@ const metaLevelEl = document.getElementById("meta-level");
 const metaKnownEl = document.getElementById("meta-known");
 const popoverEl = document.getElementById("word-popover");
 const toastEl = document.getElementById("toast");
+const errorModalBackdropEl = document.getElementById("error-modal-backdrop");
+const errorModalTitleEl = document.getElementById("error-modal-title");
+const errorModalMetaEl = document.getElementById("error-modal-meta");
+const errorModalBodyEl = document.getElementById("error-modal-body");
+const errorModalCloseEl = document.getElementById("error-modal-close");
+const errorModalOkEl = document.getElementById("error-modal-ok");
+const errorModalCopyEl = document.getElementById("error-modal-copy");
 
 let toastTimer = null;
+let toastRemainingMs = 0;
+let toastStartedAt = 0;
+let toastActiveDuration = 0;
+let lastErrorModalText = "";
+let errorModalTrigger = null;
+let copyFeedbackTimer = null;
+let aiPracticeTimer = null;
+
+function formatProviderLabel(provider) {
+  if (provider === "gemini") return "Gemini";
+  if (provider === "openrouter") return "OpenRouter";
+  return provider ? String(provider) : "";
+}
+
+function getActiveAIMethodInfo(settings) {
+  if (!settings || !settings.ai_enabled) {
+    return {
+      isAI: false,
+      provider: "local",
+      providerLabel: "Banco local",
+      model: "",
+      methodLabel: "Método alternativo (banco local determinístico)",
+      fallbackLabel: "",
+    };
+  }
+  const primary = settings.primary_provider === "gemini" ? "gemini" : "openrouter";
+  const secondary =
+    settings.secondary_provider === "openrouter" || settings.secondary_provider === "gemini"
+      ? settings.secondary_provider
+      : "none";
+  const providers = settings.providers || {};
+  const pInfo = providers[primary] || {};
+  const sInfo = secondary !== "none" ? providers[secondary] || {} : {};
+
+  let activeProv = null;
+  let activeModel = "";
+  let fallbackLabel = "";
+
+  if (pInfo.has_api_key) {
+    activeProv = primary;
+    activeModel = pInfo.model || settings.ai_model || "";
+    if (sInfo.has_api_key && secondary !== primary) {
+      fallbackLabel = `Fallback automático: IA ${formatProviderLabel(secondary)}${sInfo.model ? ` (${sInfo.model})` : ""}`;
+    }
+  } else if (sInfo.has_api_key) {
+    activeProv = secondary;
+    activeModel = sInfo.model || "";
+  } else if (settings.has_api_key) {
+    activeProv = primary;
+    activeModel = settings.ai_model || "";
+  }
+
+  if (!activeProv) {
+    return {
+      isAI: false,
+      provider: "local",
+      providerLabel: "Banco local",
+      model: "",
+      methodLabel: "Método alternativo (sem chave de IA configurada)",
+      fallbackLabel: "",
+    };
+  }
+
+  const label = formatProviderLabel(activeProv);
+  return {
+    isAI: true,
+    provider: activeProv,
+    providerLabel: label,
+    model: activeModel,
+    methodLabel: `IA — ${label}${activeModel ? ` (${activeModel})` : ""}`,
+    fallbackLabel,
+  };
+}
+
+function formatGenerationResultMethod(meta) {
+  if (!meta) return "Método não informado";
+  const prov = meta.provider || "";
+  if (prov === "openrouter" || prov === "gemini") {
+    const label = formatProviderLabel(prov);
+    const modelPart = meta.model ? ` (${meta.model})` : "";
+    const failoverPart = meta.failover_used
+      ? ` — fallback automático${meta.failover_reason ? `: ${meta.failover_reason}` : ""}`
+      : "";
+    return `IA — ${label}${modelPart}${failoverPart}`;
+  }
+  return "Outro método (banco local / determinístico)";
+}
+
+function formatSubmittedCompleteWord(prefix, submitted) {
+  const raw = String(submitted ?? "").trim();
+  const pref = String(prefix ?? "").trim();
+  if (!raw || raw === "(em branco)" || !pref) return raw;
+  if (raw.toLowerCase().startsWith(pref.toLowerCase())) return raw;
+  return `${pref}${raw} (${pref} + ${raw})`;
+}
+
+function getItemDifficulty(session, itemId) {
+  const explicit = session?.difficulties?.[itemId];
+  if (explicit === "easy" || explicit === "hard") return explicit;
+  return state.practiceDifficulty === "easy" ? "easy" : "hard";
+}
+
+function renderDifficultyToggleHtml(current, attrName) {
+  const isEasy = current === "easy";
+  return `
+    <div class="difficulty-segmented" role="group" aria-label="Nível da questão">
+      <button type="button" class="difficulty-btn ${isEasy ? "is-active" : ""}" ${attrName}="easy" aria-pressed="${isEasy ? "true" : "false"}">Fácil</button>
+      <button type="button" class="difficulty-btn ${!isEasy ? "is-active" : ""}" ${attrName}="hard" aria-pressed="${!isEasy ? "true" : "false"}">Difícil</button>
+    </div>`;
+}
+
+function getDisplayPrompt(item, difficulty, fallbackKey = "prompt_pt") {
+  if (difficulty === "hard") {
+    return item.prompt_hard || item.prompt_hard_pt || item[fallbackKey] || "";
+  }
+  return item[fallbackKey] || "";
+}
+
+function renderGenerationStatusHtml(settings, elapsedSec = 0, count = state.aiPracticeCount) {
+  const info = getActiveAIMethodInfo(settings);
+  const label = count === 1 ? "frase" : "frases";
+  return `
+    <div class="generation-status" role="status" aria-live="polite" data-ai-gen-status>
+      <div class="generation-status-head">
+        <span class="generation-status-title">
+          <span class="inline-spinner" aria-hidden="true"></span>
+          Gerando e validando ${count} ${label} i+1...
+        </span>
+        <span class="generation-elapsed tabular" data-ai-gen-elapsed>${elapsedSec}s</span>
+      </div>
+      <div class="progress-track" aria-hidden="true">
+        <div class="progress-fill is-indeterminate"></div>
+      </div>
+      <p class="generation-method"><strong>Método:</strong> ${esc(info.methodLabel)}</p>
+      ${info.fallbackLabel ? `<p class="generation-sub">${esc(info.fallbackLabel)}</p>` : ""}
+    </div>`;
+}
+
+function stopAIPracticeTimer() {
+  clearInterval(aiPracticeTimer);
+  aiPracticeTimer = null;
+}
+
+function startAIPracticeTimer() {
+  stopAIPracticeTimer();
+  state.aiPracticeElapsedSec = 0;
+  aiPracticeTimer = setInterval(() => {
+    state.aiPracticeElapsedSec += 1;
+    document.querySelectorAll("[data-ai-gen-elapsed]").forEach((el) => {
+      el.textContent = `${state.aiPracticeElapsedSec}s`;
+    });
+  }, 1000);
+}
 
 function esc(value) {
   return String(value ?? "")
@@ -44,13 +207,255 @@ function esc(value) {
     .replaceAll("'", "&#39;");
 }
 
-function showToast(message) {
-  toastEl.textContent = message;
-  toastEl.hidden = false;
+function composeFullErrorText(message, detail = "") {
+  const msg = String(message ?? "").trim() || "Ocorreu um erro inesperado.";
+  const det = String(detail ?? "").trim();
+  if (!det || msg.includes(det)) return msg;
+  return `${msg}\n\nDetalhes técnicos:\n${det}`;
+}
+
+function formatErrorPreview(text, limit = 140) {
+  const raw = String(text ?? "");
+  const hasNewline = raw.includes("\n");
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  if (!hasNewline && normalized.length <= limit) {
+    return { preview: normalized, isTruncated: false };
+  }
+  if (normalized.length <= limit) {
+    return { preview: `${normalized}…`, isTruncated: true };
+  }
+  let cut = normalized.slice(0, limit);
+  const lastSpace = cut.lastIndexOf(" ");
+  if (lastSpace > Math.floor(limit * 0.6)) {
+    cut = cut.slice(0, lastSpace);
+  }
+  return { preview: `${cut.replace(/[.,;:\s]+$/, "")}…`, isTruncated: true };
+}
+
+function openErrorModal({ title = "Detalhes do erro", message = "", meta = "", triggerEl = null } = {}) {
+  closePopover();
+  errorModalTrigger = triggerEl || document.activeElement;
+  lastErrorModalText = String(message ?? "");
+  errorModalTitleEl.textContent = title;
+  if (meta) {
+    errorModalMetaEl.textContent = meta;
+    errorModalMetaEl.hidden = false;
+  } else {
+    errorModalMetaEl.textContent = "";
+    errorModalMetaEl.hidden = true;
+  }
+  errorModalBodyEl.textContent = lastErrorModalText;
+  clearTimeout(copyFeedbackTimer);
+  errorModalCopyEl.textContent = "Copiar erro";
+  errorModalBackdropEl.hidden = false;
+  document.body.style.overflow = "hidden";
+  errorModalOkEl.focus();
+}
+
+function closeErrorModal() {
+  if (errorModalBackdropEl.hidden) return;
+  errorModalBackdropEl.hidden = true;
+  document.body.style.overflow = "";
+  const prev = errorModalTrigger;
+  errorModalTrigger = null;
+  if (prev && typeof prev.focus === "function" && document.contains(prev)) {
+    prev.focus();
+  }
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_err) {
+      // Fall through to legacy textarea copy
+    }
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch (_err) {
+    return false;
+  }
+}
+
+errorModalCloseEl.addEventListener("click", closeErrorModal);
+errorModalOkEl.addEventListener("click", closeErrorModal);
+errorModalBackdropEl.addEventListener("click", (ev) => {
+  if (ev.target === errorModalBackdropEl) closeErrorModal();
+});
+errorModalCopyEl.addEventListener("click", async () => {
+  if (!lastErrorModalText) return;
+  const ok = await copyTextToClipboard(lastErrorModalText);
+  errorModalCopyEl.textContent = ok ? "Copiado!" : "Falha ao copiar";
+  clearTimeout(copyFeedbackTimer);
+  copyFeedbackTimer = setTimeout(() => {
+    errorModalCopyEl.textContent = "Copiar erro";
+  }, 1600);
+});
+
+function renderInlineError(
+  containerEl,
+  {
+    heading = "Erro.",
+    message = "",
+    detail = "",
+    meta = "",
+    modalTitle = "Detalhes do erro",
+    limit = 140,
+  } = {}
+) {
+  const fullText = composeFullErrorText(message, detail);
+  const { preview, isTruncated } = formatErrorPreview(fullText, limit);
+  const hasExtraDetail = Boolean(detail && !String(message || "").includes(String(detail)));
+  const showMore = isTruncated || hasExtraDetail;
+
+  containerEl.innerHTML = "";
+  const row = document.createElement("div");
+  row.className = "error-inline-row";
+
+  const p = document.createElement("p");
+  p.className = "small error-inline-text";
+  if (heading) {
+    const strong = document.createElement("strong");
+    strong.textContent = `${heading} `;
+    p.appendChild(strong);
+  }
+  p.appendChild(document.createTextNode(preview));
+  row.appendChild(p);
+
+  if (showMore) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "error-show-more-btn";
+    btn.textContent = "Ver mais";
+    btn.addEventListener("click", () => {
+      openErrorModal({ title: modalTitle, message: fullText, meta, triggerEl: btn });
+    });
+    row.appendChild(btn);
+  }
+
+  containerEl.appendChild(row);
+  containerEl.hidden = false;
+}
+
+function hideToast() {
   clearTimeout(toastTimer);
+  toastTimer = null;
+  toastRemainingMs = 0;
+  toastActiveDuration = 0;
+  toastEl.hidden = true;
+}
+
+function scheduleToastHide(durationMs) {
+  clearTimeout(toastTimer);
+  toastActiveDuration = durationMs;
+  toastRemainingMs = durationMs;
+  toastStartedAt = Date.now();
   toastTimer = setTimeout(() => {
-    toastEl.hidden = true;
-  }, 2400);
+    hideToast();
+  }, durationMs);
+}
+
+toastEl.addEventListener("mouseenter", () => {
+  if (!toastTimer) return;
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  toastRemainingMs = Math.max(1000, toastRemainingMs - (Date.now() - toastStartedAt));
+});
+
+toastEl.addEventListener("mouseleave", () => {
+  if (toastEl.hidden || toastTimer || toastRemainingMs <= 0) return;
+  scheduleToastHide(toastRemainingMs);
+});
+
+toastEl.addEventListener("focusin", () => {
+  if (!toastTimer) return;
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  toastRemainingMs = Math.max(1000, toastRemainingMs - (Date.now() - toastStartedAt));
+});
+
+toastEl.addEventListener("focusout", () => {
+  if (toastEl.hidden || toastTimer || toastRemainingMs <= 0) return;
+  scheduleToastHide(toastRemainingMs);
+});
+
+function showToast(message, options = {}) {
+  const { isError = false, detail = "", meta = "", title = "Detalhes do erro", duration } = options;
+  toastEl.innerHTML = "";
+
+  if (!isError) {
+    toastEl.classList.remove("is-error");
+    toastEl.setAttribute("role", "status");
+    toastEl.setAttribute("aria-live", "polite");
+    toastEl.textContent = String(message ?? "");
+    toastEl.hidden = false;
+    scheduleToastHide(duration || 2400);
+    return;
+  }
+
+  toastEl.classList.add("is-error");
+  toastEl.setAttribute("role", "alert");
+  toastEl.setAttribute("aria-live", "assertive");
+
+  const fullText = composeFullErrorText(message, detail);
+  const { preview, isTruncated } = formatErrorPreview(fullText, 120);
+  const hasExtraDetail = Boolean(detail && !String(message || "").includes(String(detail)));
+  const showMore = isTruncated || hasExtraDetail;
+
+  const content = document.createElement("div");
+  content.className = "toast-content";
+  const textEl = document.createElement("p");
+  textEl.className = "toast-text";
+  textEl.textContent = preview;
+  content.appendChild(textEl);
+  toastEl.appendChild(content);
+
+  const actions = document.createElement("div");
+  actions.className = "toast-actions";
+
+  if (showMore) {
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "toast-more-btn";
+    moreBtn.textContent = "Ver mais";
+    moreBtn.addEventListener("click", () => {
+      hideToast();
+      openErrorModal({ title, message: fullText, meta, triggerEl: null });
+    });
+    actions.appendChild(moreBtn);
+  }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "toast-close-btn";
+  closeBtn.setAttribute("aria-label", "Fechar aviso");
+  closeBtn.textContent = "×";
+  closeBtn.addEventListener("click", hideToast);
+  actions.appendChild(closeBtn);
+
+  toastEl.appendChild(actions);
+  toastEl.hidden = false;
+  scheduleToastHide(duration || (showMore ? 9000 : 5000));
+}
+
+function showErrorToast(errOrMessage, options = {}) {
+  const isErrObj = errOrMessage instanceof Error;
+  const message = isErrObj ? errOrMessage.message : String(errOrMessage ?? "Ocorreu um erro.");
+  const detail = options.detail ?? (isErrObj ? errOrMessage.detail || "" : "");
+  const status = isErrObj && errOrMessage.status ? `HTTP ${errOrMessage.status}` : "";
+  const meta = options.meta || status;
+  showToast(message, { ...options, isError: true, detail, meta });
 }
 
 async function api(url, options = {}) {
@@ -60,7 +465,10 @@ async function api(url, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Erro HTTP ${res.status}`);
+    const err = new Error(data.error || data.message || `Erro HTTP ${res.status}`);
+    err.status = res.status;
+    err.detail = data.detail || "";
+    throw err;
   }
   return data;
 }
@@ -192,7 +600,7 @@ document.getElementById("pop-toggle-btn").addEventListener("click", async () => 
     }
     showToast(`"${lemma}" marcada como ${nextStatus === "known" ? "conhecida" : "não sei"}.`);
   } catch (err) {
-    showToast(err.message);
+    showErrorToast(err);
   }
 });
 
@@ -209,7 +617,13 @@ document.addEventListener("click", (ev) => {
 });
 
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape") closePopover();
+  if (ev.key === "Escape") {
+    if (!errorModalBackdropEl.hidden) {
+      closeErrorModal();
+    } else {
+      closePopover();
+    }
+  }
   if (ev.key === "Enter" && ev.target.classList && ev.target.classList.contains("word-token")) {
     openPopoverForToken(ev.target);
   }
@@ -335,6 +749,8 @@ async function startLesson(topicId) {
       currentIndex: 0,
       responses: {},
       hints: {},
+      difficulties: {},
+      drafts: {},
       summary: null,
     };
     state.builderSelected = [];
@@ -343,7 +759,7 @@ async function startLesson(topicId) {
     updateHeaderMeta();
     renderLessonView();
   } catch (err) {
-    showToast(err.message);
+    showErrorToast(err);
   }
 }
 
@@ -468,7 +884,7 @@ function renderDiagnosticView() {
       await refreshCoreState();
       renderDiagnosticView();
     } catch (err) {
-      showToast(err.message);
+      showErrorToast(err);
     }
   });
 }
@@ -521,24 +937,49 @@ function renderTodayView() {
     )
     .join("");
 
+  const countOptions = [5, 10, 15, 20];
+  const countOptionsHtml = countOptions
+    .map((n) => `<option value="${n}" ${state.aiPracticeCount === n ? "selected" : ""}>${n} questões</option>`)
+    .join("");
+
   const aiPracticeCardHtml = `
     <section class="panel" id="ai-practice-panel">
-      <h2>Prática com IA (10 questões)</h2>
-      <p class="small muted">Gera 10 questões inéditas e validadas no motor i+1 (completar, traduzir PT para EN, corrigir frase, ordenar frase e ortografia). Toda correção vem da IA e seus erros entram na revisão espaçada.</p>
+      <h2>Prática com IA</h2>
+      <p class="small muted">Gera questões inéditas e validadas no motor i+1 (completar, traduzir PT para EN, corrigir frase, ordenar frase e ortografia). Toda correção vem da IA e seus erros entram na revisão espaçada.</p>
       ${
         aiReady
-          ? `<div class="settings-field" style="margin-top:0.75rem; margin-bottom:0.5rem;">
-               <label for="ai-practice-topic-select">Foco das questões</label>
-               <select id="ai-practice-topic-select">
-                 <option value="" ${!state.aiPracticeTopicFilter ? "selected" : ""}>Mix inteligente (tópicos dominados + atual + erros recentes)</option>
-                 ${topicOptionsHtml}
-               </select>
+          ? `<div class="ai-practice-controls">
+               <div class="settings-field" style="margin-bottom:0; max-width:none;">
+                 <label for="ai-practice-topic-select">Foco das questões</label>
+                 <select id="ai-practice-topic-select" ${state.aiPracticeLoading ? "disabled" : ""}>
+                   <option value="" ${!state.aiPracticeTopicFilter ? "selected" : ""}>Mix inteligente (tópicos dominados + atual + erros recentes)</option>
+                   ${topicOptionsHtml}
+                 </select>
+               </div>
+               <div class="settings-field" style="margin-bottom:0; max-width:none;">
+                 <label for="ai-practice-count-select">Quantidade</label>
+                 <select id="ai-practice-count-select" ${state.aiPracticeLoading ? "disabled" : ""}>
+                   ${countOptionsHtml}
+                 </select>
+               </div>
+               <div class="settings-field" style="margin-bottom:0; max-width:none;">
+                 <label for="ai-practice-difficulty-select">Nível inicial</label>
+                 <select id="ai-practice-difficulty-select" ${state.aiPracticeLoading ? "disabled" : ""}>
+                   <option value="hard" ${state.practiceDifficulty !== "easy" ? "selected" : ""}>Difícil (só completar)</option>
+                   <option value="easy" ${state.practiceDifficulty === "easy" ? "selected" : ""}>Fácil (palavra base)</option>
+                 </select>
+               </div>
              </div>
              <div class="action-row">
                <button type="button" class="btn-primary" id="start-ai-practice-btn" ${state.aiPracticeLoading ? "disabled" : ""}>
-                 ${state.aiPracticeLoading ? "Gerando e validando 10 questões i+1..." : "Praticar com IA (10 questões)"}
+                 ${
+                   state.aiPracticeLoading
+                     ? `<span class="inline-spinner" aria-hidden="true"></span>Gerando frases...`
+                     : `Praticar com IA (${state.aiPracticeCount} questões)`
+                 }
                </button>
-             </div>`
+             </div>
+             ${state.aiPracticeLoading ? renderGenerationStatusHtml(s.settings, state.aiPracticeElapsedSec, state.aiPracticeCount) : ""}`
           : `<p class="small muted" style="margin-top:0.5rem;">Ative o modo híbrido e salve sua chave da OpenRouter ou Gemini em Configurações para liberar esta prática.</p>
              <div class="action-row">
                <button type="button" class="btn-secondary btn-compact" id="goto-settings-ai-btn">Abrir Configurações</button>
@@ -613,9 +1054,27 @@ function renderTodayView() {
     });
   }
 
+  const countSelect = document.getElementById("ai-practice-count-select");
+  if (countSelect) {
+    countSelect.addEventListener("change", () => {
+      state.aiPracticeCount = Number(countSelect.value) || 10;
+      const btn = document.getElementById("start-ai-practice-btn");
+      if (btn && !state.aiPracticeLoading) {
+        btn.textContent = `Praticar com IA (${state.aiPracticeCount} questões)`;
+      }
+    });
+  }
+
+  const diffSelect = document.getElementById("ai-practice-difficulty-select");
+  if (diffSelect) {
+    diffSelect.addEventListener("change", () => {
+      state.practiceDifficulty = diffSelect.value === "hard" ? "hard" : "easy";
+    });
+  }
+
   const startAIBtn = document.getElementById("start-ai-practice-btn");
   if (startAIBtn) {
-    startAIBtn.addEventListener("click", () => startAIPractice(state.aiPracticeTopicFilter || null));
+    startAIBtn.addEventListener("click", () => startAIPractice(state.aiPracticeTopicFilter || null, state.aiPracticeCount));
   }
 
   const gotoSettingsBtn = document.getElementById("goto-settings-ai-btn");
@@ -633,50 +1092,66 @@ function renderTodayView() {
 
   rootEl.querySelectorAll("[data-review-grade]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const card = state.dueReviews[state.reviewIndex];
-      const isCorrect = btn.getAttribute("data-review-grade") === "1";
-      await api("/api/reviews/answer", {
-        method: "POST",
-        body: JSON.stringify({ item_key: card.item_key, is_correct: isCorrect }),
-      });
-      state.reviewIndex += 1;
-      state.reviewRevealed = false;
-      await refreshCoreState();
-      renderTodayView();
+      try {
+        const card = state.dueReviews[state.reviewIndex];
+        const isCorrect = btn.getAttribute("data-review-grade") === "1";
+        await api("/api/reviews/answer", {
+          method: "POST",
+          body: JSON.stringify({ item_key: card.item_key, is_correct: isCorrect }),
+        });
+        state.reviewIndex += 1;
+        state.reviewRevealed = false;
+        await refreshCoreState();
+        renderTodayView();
+      } catch (err) {
+        showErrorToast(err);
+      }
     });
   });
 
   document.getElementById("quick-analyze-btn").addEventListener("click", async () => {
     const text = document.getElementById("quick-analyze-input").value.trim();
     if (!text) return;
-    const res = await api("/api/analyze-sentence", {
-      method: "POST",
-      body: JSON.stringify({ sentence: text }),
-    });
-    const out = document.getElementById("quick-analyze-out");
-    const statusLabel =
-      res.status === "i_plus_1"
-        ? `Ideal i+1: 1 palavra nova (${res.new_word}).`
-        : res.status === "review"
-        ? "Revisão: todas as palavras já são conhecidas."
-        : `Acima do limite: ${res.unknown_count} palavras desconhecidas (${res.unknown_lemmas.join(", ")}).`;
-    out.innerHTML = `<div class="panel-subtle" style="margin-top:0.85rem;"><div class="i1-sentence" style="border:0; padding:0 0 0.4rem;">${renderAnnotatedTokens(res, "quick")}</div><p class="small muted">${esc(statusLabel)}</p></div>`;
+    try {
+      const res = await api("/api/analyze-sentence", {
+        method: "POST",
+        body: JSON.stringify({ sentence: text }),
+      });
+      const out = document.getElementById("quick-analyze-out");
+      const statusLabel =
+        res.status === "i_plus_1"
+          ? `Ideal i+1: 1 palavra nova (${res.new_word}).`
+          : res.status === "review"
+          ? "Revisão: todas as palavras já são conhecidas."
+          : `Acima do limite: ${res.unknown_count} palavras desconhecidas (${res.unknown_lemmas.join(", ")}).`;
+      out.innerHTML = `<div class="panel-subtle" style="margin-top:0.85rem;"><div class="i1-sentence" style="border:0; padding:0 0 0.4rem;">${renderAnnotatedTokens(res, "quick")}</div><p class="small muted">${esc(statusLabel)}</p></div>`;
+    } catch (err) {
+      showErrorToast(err);
+    }
   });
 }
 
-async function startAIPractice(topicId = null) {
+async function startAIPractice(topicId = null, count = null) {
   closePopover();
+  const resolvedCount = Number(count || state.aiPracticeCount) || 10;
+  state.aiPracticeCount = resolvedCount;
   state.aiPracticeLoading = true;
+  startAIPracticeTimer();
   if (state.view === "today") renderTodayView();
+  else if (state.view === "ai_practice") renderAIPracticeView();
   try {
+    const payload = { count: resolvedCount };
+    if (topicId) payload.topic_id = topicId;
     const data = await api("/api/ai-practice/start", {
       method: "POST",
-      body: JSON.stringify(topicId ? { topic_id: topicId } : {}),
+      body: JSON.stringify(payload),
     });
     state.activeAIPractice = {
       ...data,
       currentIndex: 0,
       responses: {},
+      difficulties: {},
+      drafts: {},
       summary: null,
     };
     state.builderSelected = [];
@@ -687,10 +1162,13 @@ async function startAIPractice(topicId = null) {
     }
     renderAIPracticeView();
   } catch (err) {
-    showToast(err.message);
+    showErrorToast(err, { title: "Erro ao iniciar prática com IA" });
   } finally {
+    stopAIPracticeTimer();
     state.aiPracticeLoading = false;
+    state.aiPracticeElapsedSec = 0;
     if (state.view === "today") renderTodayView();
+    else if (state.view === "ai_practice" && state.activeAIPractice?.summary) renderAIPracticeView();
   }
 }
 
@@ -728,24 +1206,72 @@ function renderAIPracticeView() {
           <strong class="tabular">${sum.streak_days} dia(s)</strong>
         </div>
         <div class="stat-line">
-          <span class="muted">Provedor e modelo</span>
-          <span class="small muted">${esc(P.meta?.provider || "ia")} / ${esc(P.meta?.model || "")}</span>
+          <span class="muted">Gerado por</span>
+          <span class="small"><strong>${esc(formatGenerationResultMethod(P.meta))}</strong></span>
         </div>
         <hr class="divider">
         ${errText}
         <p class="small muted">Esta prática reforça retenção e sequência diária sem pular a trava oficial da Fase 1.</p>
-        <div class="action-row">
-          <button type="button" class="btn-primary" id="ai-practice-new-btn">Gerar mais 10 questões</button>
-          <button type="button" class="btn-secondary" id="ai-practice-home-btn">Voltar para Hoje</button>
+        <div class="ai-practice-controls" style="grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); max-width: 380px;">
+          <div class="settings-field" style="margin-bottom:0; max-width:none;">
+            <label for="ai-practice-summary-count-select">Quantidade</label>
+            <select id="ai-practice-summary-count-select" ${state.aiPracticeLoading ? "disabled" : ""}>
+              ${[5, 10, 15, 20]
+                .map((n) => `<option value="${n}" ${state.aiPracticeCount === n ? "selected" : ""}>${n} questões</option>`)
+                .join("")}
+            </select>
+          </div>
+          <div class="settings-field" style="margin-bottom:0; max-width:none;">
+            <label for="ai-practice-summary-difficulty-select">Nível inicial</label>
+            <select id="ai-practice-summary-difficulty-select" ${state.aiPracticeLoading ? "disabled" : ""}>
+              <option value="hard" ${state.practiceDifficulty !== "easy" ? "selected" : ""}>Difícil (só completar)</option>
+              <option value="easy" ${state.practiceDifficulty === "easy" ? "selected" : ""}>Fácil (palavra base)</option>
+            </select>
+          </div>
         </div>
+        <div class="action-row">
+          <button type="button" class="btn-primary" id="ai-practice-new-btn" ${state.aiPracticeLoading ? "disabled" : ""}>
+            ${
+              state.aiPracticeLoading
+                ? `<span class="inline-spinner" aria-hidden="true"></span>Gerando frases...`
+                : `Gerar mais ${state.aiPracticeCount} questões`
+            }
+          </button>
+          <button type="button" class="btn-secondary" id="ai-practice-home-btn" ${state.aiPracticeLoading ? "disabled" : ""}>Voltar para Hoje</button>
+        </div>
+        ${state.aiPracticeLoading ? renderGenerationStatusHtml(state.appState?.settings, state.aiPracticeElapsedSec, state.aiPracticeCount) : ""}
       </section>`;
-    document.getElementById("ai-practice-new-btn").addEventListener("click", () => startAIPractice(state.aiPracticeTopicFilter || null));
+    const summaryCountSelect = document.getElementById("ai-practice-summary-count-select");
+    if (summaryCountSelect) {
+      summaryCountSelect.addEventListener("change", () => {
+        state.aiPracticeCount = Number(summaryCountSelect.value) || 10;
+        const btn = document.getElementById("ai-practice-new-btn");
+        if (btn && !state.aiPracticeLoading) {
+          btn.textContent = `Gerar mais ${state.aiPracticeCount} questões`;
+        }
+      });
+    }
+    const summaryDiffSelect = document.getElementById("ai-practice-summary-difficulty-select");
+    if (summaryDiffSelect) {
+      summaryDiffSelect.addEventListener("change", () => {
+        state.practiceDifficulty = summaryDiffSelect.value === "hard" ? "hard" : "easy";
+      });
+    }
+    document.getElementById("ai-practice-new-btn").addEventListener("click", () => startAIPractice(state.aiPracticeTopicFilter || null, state.aiPracticeCount));
     document.getElementById("ai-practice-home-btn").addEventListener("click", () => navigate("today"));
     return;
   }
 
   const q = P.questions[P.currentIndex];
   const resp = P.responses[q.id] || null;
+  const qDiff = getItemDifficulty(P, q.id);
+  const isEasy = qDiff !== "hard";
+  const showBaseWord = Boolean(q.base_word && (isEasy || resp));
+  const baseWordHtml = showBaseWord
+    ? `<p class="base-word-hint small" data-base-word-hint><strong>Palavra base:</strong> <span class="base-word-chip">${esc(q.base_word)}</span></p>`
+    : "";
+  const qPrompt = getDisplayPrompt(q, qDiff, "prompt_pt");
+  const draftVal = P.drafts?.[q.id] || "";
   const totalQ = P.questions.length;
   const progressPct = Math.round(((P.currentIndex + (resp ? 1 : 0)) / totalQ) * 100);
   const sentenceDisplay = q.tokens_analysis
@@ -759,6 +1285,7 @@ function renderAIPracticeView() {
     if (q.type === "sentence_order") {
       const chosenIdxSet = new Set(state.builderSelected.map((c) => c.idx));
       inputHtml = `
+        ${baseWordHtml}
         <div class="builder-zone" id="ai-builder-zone">
           ${state.builderSelected.length === 0 ? '<span class="small muted">Clique nos blocos abaixo na ordem correta.</span>' : state.builderSelected.map((c, pos) => `<button type="button" class="token-chip" data-ai-remove="${pos}">${esc(c.text)}</button>`).join("")}
         </div>
@@ -768,23 +1295,32 @@ function renderAIPracticeView() {
     } else if (q.type === "complete_word") {
       inputHtml = `
         ${sentenceDisplay}
+        ${baseWordHtml}
         <div class="spelling-row">
           <span class="spelling-prefix">${esc(q.prefix)}</span>
-          <input type="text" id="ai-answer-input" class="spelling-input" placeholder="complete a palavra" autocomplete="off">
-        </div>`;
+          <input type="text" id="ai-answer-input" class="spelling-input" value="${esc(draftVal)}" placeholder="complete o restante" autocomplete="off">
+        </div>
+        <p class="small muted spelling-help">Digite apenas o restante após <strong>${esc(q.prefix)}</strong> (ou a palavra completa).</p>`;
     } else if (q.type === "translate_pt_en") {
       inputHtml = `
         <p class="i1-sentence" style="border:0; padding-top:0;">${esc(q.sentence_pt)}</p>
-        <input type="text" id="ai-answer-input" placeholder="Escreva a frase em inglês" autocomplete="off">`;
+        ${baseWordHtml}
+        <input type="text" id="ai-answer-input" value="${esc(draftVal)}" placeholder="Escreva a frase em inglês" autocomplete="off">`;
     } else {
       inputHtml = `
         ${sentenceDisplay}
-        <input type="text" id="ai-answer-input" placeholder="${q.type === "error_correction" ? "Reescreva a frase corrigida em inglês" : "Digite a palavra que completa a lacuna"}" autocomplete="off">`;
+        ${baseWordHtml}
+        <input type="text" id="ai-answer-input" value="${esc(draftVal)}" placeholder="${q.type === "error_correction" ? "Reescreva a frase corrigida em inglês" : "Digite a palavra que completa a lacuna"}" autocomplete="off">`;
     }
   } else {
+    const submittedDisplay =
+      q.type === "complete_word"
+        ? formatSubmittedCompleteWord(q.prefix, resp.submitted)
+        : resp.submitted;
     inputHtml = `
       ${q.type === "translate_pt_en" ? `<p class="i1-sentence" style="border:0; padding-top:0;">${esc(q.sentence_pt)}</p>` : sentenceDisplay}
-      <p class="small muted">Sua resposta: <strong>${esc(resp.submitted)}</strong></p>`;
+      ${baseWordHtml}
+      <p class="small muted">Sua resposta: <strong>${esc(submittedDisplay)}</strong></p>`;
   }
 
   let feedbackHtml = "";
@@ -812,17 +1348,21 @@ function renderAIPracticeView() {
         <button type="button" class="btn-quiet" id="exit-ai-btn">Voltar</button>
       </div>
       <p class="muted">${P.mode === "single_topic" ? `Foco: ${esc(P.topics[0]?.title || "")}` : "Mix inteligente (tópicos dominados, atual e erros recentes)"}. Frases validadas no motor i+1.</p>
+      <div class="method-badge" data-ai-method-badge>Gerado por: <strong>${esc(formatGenerationResultMethod(P.meta))}</strong></div>
     </div>
 
     <section class="panel">
       <div class="row-between">
         <h2>Questão ${P.currentIndex + 1} de ${totalQ}</h2>
-        <span class="small muted">${esc(typeLabels[q.type] || q.type)}</span>
+        <div class="difficulty-toggle-row">
+          ${renderDifficultyToggleHtml(qDiff, "data-set-difficulty")}
+          <span class="small muted">${esc(typeLabels[q.type] || q.type)}</span>
+        </div>
       </div>
       <div class="progress-track">
         <div class="progress-fill" style="width:${progressPct}%"></div>
       </div>
-      <p>${esc(q.prompt_pt)}</p>
+      <p>${esc(qPrompt)}</p>
       ${inputHtml}
       ${feedbackHtml}
       <div class="action-row">
@@ -837,6 +1377,18 @@ function renderAIPracticeView() {
     </section>`;
 
   document.getElementById("exit-ai-btn").addEventListener("click", () => navigate("today"));
+
+  rootEl.querySelectorAll("[data-set-difficulty]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextDiff = btn.getAttribute("data-set-difficulty") === "hard" ? "hard" : "easy";
+      if (!P.difficulties) P.difficulties = {};
+      if (!P.drafts) P.drafts = {};
+      const curInput = document.getElementById("ai-answer-input");
+      if (curInput) P.drafts[q.id] = curInput.value;
+      P.difficulties[q.id] = nextDiff;
+      renderAIPracticeView();
+    });
+  });
 
   if (!resp) {
     rootEl.querySelectorAll("[data-ai-pick]").forEach((btn) => {
@@ -881,6 +1433,7 @@ function renderAIPracticeView() {
           body: JSON.stringify({ question_id: q.id, answer }),
         });
         P.responses[q.id] = { ...result, submitted: answer || "(em branco)" };
+        if (P.drafts) delete P.drafts[q.id];
         if (result.failover_used) {
           showToast(`Chave primária atingiu limite. Corrigido via ${result.source === "gemini" ? "Gemini" : "OpenRouter"}.`);
         }
@@ -888,7 +1441,7 @@ function renderAIPracticeView() {
       } catch (err) {
         btn.disabled = false;
         btn.textContent = "Corrigir com IA";
-        showToast(err.message);
+        showErrorToast(err, { title: "Erro ao corrigir questão" });
       }
     });
   } else if (isLast) {
@@ -899,7 +1452,7 @@ function renderAIPracticeView() {
         await refreshCoreState();
         renderAIPracticeView();
       } catch (err) {
-        showToast(err.message);
+        showErrorToast(err);
       }
     });
   } else {
@@ -965,6 +1518,14 @@ function renderLessonView() {
   const ex = L.exercises[L.currentIndex];
   const resp = L.responses[ex.id] || null;
   const hint = L.hints[ex.id] || null;
+  const exDiff = getItemDifficulty(L, ex.id);
+  const exIsEasy = exDiff !== "hard";
+  const showExBaseWord = Boolean(ex.base_word && (exIsEasy || resp));
+  const exBaseWordHtml = showExBaseWord
+    ? `<p class="base-word-hint small" data-base-word-hint><strong>Palavra base:</strong> <span class="base-word-chip">${esc(ex.base_word)}</span></p>`
+    : "";
+  const exPrompt = getDisplayPrompt(ex, exDiff, "prompt");
+  const exDraftVal = L.drafts?.[ex.id] || "";
   const totalEx = L.exercises.length;
   const progressPct = Math.round(((L.currentIndex + (resp ? 1 : 0)) / totalEx) * 100);
 
@@ -990,6 +1551,7 @@ function renderLessonView() {
     if (ex.type === "sentence_order") {
       const chosenIdxSet = new Set(state.builderSelected.map((c) => c.idx));
       exerciseInputHtml = `
+        ${exBaseWordHtml}
         <div class="builder-zone" id="builder-zone">
           ${state.builderSelected.length === 0 ? '<span class="small muted">Clique nas palavras abaixo para montar a frase.</span>' : state.builderSelected.map((c, pos) => `<button type="button" class="token-chip" data-builder-remove="${pos}">${esc(c.text)}</button>`).join("")}
         </div>
@@ -999,23 +1561,30 @@ function renderLessonView() {
     } else if (ex.type === "complete_word") {
       exerciseInputHtml = `
         <p class="i1-sentence" style="border:0; padding-top:0;">${esc(ex.sentence)}</p>
+        ${exBaseWordHtml}
         <div class="spelling-row">
           <span class="spelling-prefix">${esc(ex.prefix)}</span>
-          <input type="text" id="exercise-answer-input" class="spelling-input" placeholder="complete o restante" autocomplete="off">
-        </div>`;
+          <input type="text" id="exercise-answer-input" class="spelling-input" value="${esc(exDraftVal)}" placeholder="complete o restante" autocomplete="off">
+        </div>
+        <p class="small muted spelling-help">Digite apenas o restante após <strong>${esc(ex.prefix)}</strong> (ou a palavra completa).</p>`;
     } else if (ex.type === "free_write") {
       exerciseInputHtml = `
-        <textarea id="exercise-answer-input" placeholder="Escreva sua frase completa em inglês..."></textarea>`;
+        <textarea id="exercise-answer-input" placeholder="Escreva sua frase completa em inglês...">${esc(exDraftVal)}</textarea>`;
     } else {
       exerciseInputHtml = `
         <p class="i1-sentence" style="border:0; padding-top:0;">${esc(ex.sentence)}</p>
-        <input type="text" id="exercise-answer-input" placeholder="${ex.type === "error_correction" ? "Reescreva a frase corrigida em inglês" : "Digite a resposta exata"}" autocomplete="off">`;
+        ${exBaseWordHtml}
+        <input type="text" id="exercise-answer-input" value="${esc(exDraftVal)}" placeholder="${ex.type === "error_correction" ? "Reescreva a frase corrigida em inglês" : "Digite a resposta exata"}" autocomplete="off">`;
     }
   } else {
+    const submittedDisplay =
+      ex.type === "complete_word"
+        ? formatSubmittedCompleteWord(ex.prefix, resp.submitted)
+        : resp.submitted;
     exerciseInputHtml =
       ex.type === "sentence_order" || ex.type === "free_write"
         ? `<p class="small muted">Resposta enviada: <strong>${esc(resp.submitted)}</strong></p>`
-        : `<p class="i1-sentence" style="border:0; padding-top:0;">${esc(ex.sentence)}</p><p class="small muted">Resposta enviada: <strong>${esc(resp.submitted)}</strong></p>`;
+        : `<p class="i1-sentence" style="border:0; padding-top:0;">${esc(ex.sentence)}</p>${exBaseWordHtml}<p class="small muted">Resposta enviada: <strong>${esc(submittedDisplay)}</strong></p>`;
   }
 
   let feedbackHtml = "";
@@ -1065,12 +1634,15 @@ function renderLessonView() {
     <section class="panel">
       <div class="row-between">
         <h2>${ex.remedial ? "Exercício de reforço simplificado" : `Exercício ${L.currentIndex + 1} de ${totalEx}`}</h2>
-        <span class="small muted tabular">${progressPct}%</span>
+        <div class="difficulty-toggle-row">
+          ${renderDifficultyToggleHtml(exDiff, "data-lesson-difficulty")}
+          <span class="small muted tabular">${progressPct}%</span>
+        </div>
       </div>
       <div class="progress-track">
         <div class="progress-fill" style="width:${progressPct}%"></div>
       </div>
-      <p>${esc(ex.prompt)}</p>
+      <p>${esc(exPrompt)}</p>
       ${exerciseInputHtml}
       ${hint ? `<div class="hint-box"><strong>Dica:</strong> ${esc(hint)} (Este item não contará para o domínio sem ajuda.)</div>` : ""}
       ${feedbackHtml}
@@ -1088,6 +1660,18 @@ function renderLessonView() {
 
   document.getElementById("exit-lesson-btn").addEventListener("click", () => navigate("today"));
 
+  rootEl.querySelectorAll("[data-lesson-difficulty]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextDiff = btn.getAttribute("data-lesson-difficulty") === "hard" ? "hard" : "easy";
+      if (!L.difficulties) L.difficulties = {};
+      if (!L.drafts) L.drafts = {};
+      const curInput = document.getElementById("exercise-answer-input");
+      if (curInput) L.drafts[ex.id] = curInput.value;
+      L.difficulties[ex.id] = nextDiff;
+      renderLessonView();
+    });
+  });
+
   document.getElementById("extra-i1-btn").addEventListener("click", async () => {
     try {
       const extra = await api(`/api/lessons/${L.topic.id}/extra-i1`, { method: "POST" });
@@ -1097,7 +1681,7 @@ function renderLessonView() {
       }
       renderLessonView();
     } catch (err) {
-      showToast(err.message);
+      showErrorToast(err);
     }
   });
 
@@ -1139,7 +1723,7 @@ function renderLessonView() {
         L.hints[ex.id] = res.hint;
         renderLessonView();
       } catch (err) {
-        showToast(err.message);
+        showErrorToast(err);
       }
     });
 
@@ -1163,7 +1747,7 @@ function renderLessonView() {
         }
         renderLessonView();
       } catch (err) {
-        showToast(err.message);
+        showErrorToast(err);
       }
     });
   } else if (isLast) {
@@ -1174,7 +1758,7 @@ function renderLessonView() {
         await refreshCoreState();
         renderLessonView();
       } catch (err) {
-        showToast(err.message);
+        showErrorToast(err);
       }
     });
   } else {
@@ -1350,13 +1934,17 @@ function renderVocabularyView() {
 
   rootEl.querySelectorAll("[data-vocab-toggle]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const lemma = btn.getAttribute("data-vocab-toggle");
-      const next = btn.getAttribute("data-vocab-next");
-      await api("/api/vocabulary/toggle", {
-        method: "POST",
-        body: JSON.stringify({ lemma, status: next }),
-      });
-      await loadVocabulary();
+      try {
+        const lemma = btn.getAttribute("data-vocab-toggle");
+        const next = btn.getAttribute("data-vocab-next");
+        await api("/api/vocabulary/toggle", {
+          method: "POST",
+          body: JSON.stringify({ lemma, status: next }),
+        });
+        await loadVocabulary();
+      } catch (err) {
+        showErrorToast(err);
+      }
     });
   });
 }
@@ -1572,12 +2160,31 @@ function renderSettingsView() {
       const data = await res.json().catch(() => ({}));
       const isOk = Boolean(res.ok && data.valid);
       testResultEl.className = `feedback-box ${isOk ? "is-correct" : "is-wrong"}`;
-      testResultEl.innerHTML = `<p class="small"><strong>${isOk ? "Chave válida." : "Falha na validação."}</strong> ${esc(data.message || data.error || "Não foi possível validar a chave.")}</p>`;
-      testResultEl.hidden = false;
+      if (isOk) {
+        testResultEl.innerHTML = `<p class="small"><strong>Chave válida.</strong> ${esc(data.message || "")}</p>`;
+        testResultEl.hidden = false;
+      } else {
+        const provLabel = (data.provider || selectedProvider) === "gemini" ? "Gemini" : "OpenRouter";
+        const modelLabelText = data.model || modelVal;
+        const statusPart = data.status_code ? ` · HTTP ${data.status_code}` : "";
+        renderInlineError(testResultEl, {
+          heading: "Falha na validação.",
+          message: data.message || data.error || "Não foi possível validar a chave.",
+          detail: data.detail || "",
+          meta: `${provLabel} · ${modelLabelText}${statusPart}`,
+          modalTitle: "Erro na validação da chave",
+        });
+      }
     } catch (err) {
       testResultEl.className = "feedback-box is-wrong";
-      testResultEl.innerHTML = `<p class="small"><strong>Falha na validação.</strong> ${esc(err.message)}</p>`;
-      testResultEl.hidden = false;
+      const provLabel = selectedProvider === "gemini" ? "Gemini" : "OpenRouter";
+      renderInlineError(testResultEl, {
+        heading: "Falha na validação.",
+        message: err.message || "Erro de conexão ao validar a chave.",
+        detail: err.detail || "",
+        meta: `${provLabel} · ${modelVal}`,
+        modalTitle: "Erro na validação da chave",
+      });
     } finally {
       testKeyBtn.disabled = false;
       testKeyBtn.textContent = "Testar chave";
@@ -1586,68 +2193,84 @@ function renderSettingsView() {
 
   document.getElementById("settings-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    providerModels[activeProvider] = modelInput.value.trim() || defaultModels[activeProvider];
-    draftKeys[activeProvider] = keyInput.value.trim();
-    const aiEnabled = document.getElementById("ai-enabled-check").checked;
-    const body = {
-      primary_provider: primarySel.value,
-      secondary_provider: secondarySel.value,
-      openrouter_model: providerModels.openrouter,
-      gemini_model: providerModels.gemini,
-      ai_enabled: aiEnabled,
-    };
-    if (draftKeys.openrouter) body.openrouter_api_key = draftKeys.openrouter;
-    if (draftKeys.gemini) body.gemini_direct_api_key = draftKeys.gemini;
+    try {
+      providerModels[activeProvider] = modelInput.value.trim() || defaultModels[activeProvider];
+      draftKeys[activeProvider] = keyInput.value.trim();
+      const aiEnabled = document.getElementById("ai-enabled-check").checked;
+      const body = {
+        primary_provider: primarySel.value,
+        secondary_provider: secondarySel.value,
+        openrouter_model: providerModels.openrouter,
+        gemini_model: providerModels.gemini,
+        ai_enabled: aiEnabled,
+      };
+      if (draftKeys.openrouter) body.openrouter_api_key = draftKeys.openrouter;
+      if (draftKeys.gemini) body.gemini_direct_api_key = draftKeys.gemini;
 
-    state.settings = await api("/api/settings", { method: "POST", body: JSON.stringify(body) });
-    const [orKeyData, gemKeyData] = await Promise.all([
-      api("/api/settings/key?provider=openrouter"),
-      api("/api/settings/key?provider=gemini"),
-    ]);
-    state.savedKeys = {
-      openrouter: orKeyData.api_key || "",
-      gemini: gemKeyData.api_key || "",
-    };
-    showToast("Configurações salvas.");
-    renderSettingsView();
+      state.settings = await api("/api/settings", { method: "POST", body: JSON.stringify(body) });
+      const [orKeyData, gemKeyData] = await Promise.all([
+        api("/api/settings/key?provider=openrouter"),
+        api("/api/settings/key?provider=gemini"),
+      ]);
+      state.savedKeys = {
+        openrouter: orKeyData.api_key || "",
+        gemini: gemKeyData.api_key || "",
+      };
+      showToast("Configurações salvas.");
+      renderSettingsView();
+    } catch (err) {
+      showErrorToast(err, { title: "Erro ao salvar configurações" });
+    }
   });
 
   clearBtn.addEventListener("click", async () => {
-    state.settings = await api("/api/settings", {
-      method: "POST",
-      body: JSON.stringify({ clear_api_key: true, clear_provider: activeProvider }),
-    });
-    const [orKeyData, gemKeyData] = await Promise.all([
-      api("/api/settings/key?provider=openrouter"),
-      api("/api/settings/key?provider=gemini"),
-    ]);
-    state.savedKeys = {
-      openrouter: orKeyData.api_key || "",
-      gemini: gemKeyData.api_key || "",
-    };
-    showToast(`Chave de ${activeProvider === "openrouter" ? "OpenRouter" : "Gemini"} removida.`);
-    renderSettingsView();
+    try {
+      state.settings = await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({ clear_api_key: true, clear_provider: activeProvider }),
+      });
+      const [orKeyData, gemKeyData] = await Promise.all([
+        api("/api/settings/key?provider=openrouter"),
+        api("/api/settings/key?provider=gemini"),
+      ]);
+      state.savedKeys = {
+        openrouter: orKeyData.api_key || "",
+        gemini: gemKeyData.api_key || "",
+      };
+      showToast(`Chave de ${activeProvider === "openrouter" ? "OpenRouter" : "Gemini"} removida.`);
+      renderSettingsView();
+    } catch (err) {
+      showErrorToast(err, { title: "Erro ao remover chave" });
+    }
   });
 
   document.getElementById("export-btn").addEventListener("click", async () => {
-    const data = await api("/api/export");
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "lexis-i-plus-1-backup.json";
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const data = await api("/api/export");
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "lexis-i-plus-1-backup.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showErrorToast(err, { title: "Erro ao exportar progresso" });
+    }
   });
 
   document.getElementById("redo-diag-btn").addEventListener("click", () => navigate("diagnostic"));
 
   document.getElementById("reset-all-btn").addEventListener("click", async () => {
     if (!window.confirm("Tem certeza que deseja zerar todo o progresso e voltar ao diagnóstico?")) return;
-    await api("/api/reset", { method: "POST" });
-    await refreshCoreState();
-    showToast("Progresso reiniciado.");
-    navigate("diagnostic");
+    try {
+      await api("/api/reset", { method: "POST" });
+      await refreshCoreState();
+      showToast("Progresso reiniciado.");
+      navigate("diagnostic");
+    } catch (err) {
+      showErrorToast(err, { title: "Erro ao zerar progresso" });
+    }
   });
 }
 
@@ -1669,6 +2292,14 @@ document.querySelectorAll("[data-nav]").forEach((link) => {
       await navigate("today");
     }
   } catch (err) {
-    rootEl.innerHTML = `<section class="panel"><h1>Erro ao iniciar</h1><p class="muted">${esc(err.message)}</p></section>`;
+    rootEl.innerHTML = `<section class="panel"><h1>Erro ao iniciar</h1><div class="feedback-box is-wrong" id="boot-error-box"></div></section>`;
+    const box = document.getElementById("boot-error-box");
+    renderInlineError(box, {
+      heading: "Erro.",
+      message: err.message || "Falha ao carregar o aplicativo.",
+      detail: err.detail || "",
+      meta: err.status ? `HTTP ${err.status}` : "",
+      modalTitle: "Erro ao iniciar",
+    });
   }
 })();

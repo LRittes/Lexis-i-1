@@ -272,6 +272,73 @@ class TestBatchGenerationWithRetry:
         with pytest.raises(ValueError):
             generate_practice_batch(client, scope, {"she", "be"}, count=10)
 
+    def test_randomizes_question_order_while_keeping_all_types_and_avoiding_adjacent_repeats(self):
+        import random
+        from tutor.ai_practice import AI_PRACTICE_TYPES, build_practice_scope, generate_practice_batch
+
+        known = {"she", "he", "they", "work", "study", "read", "book", "check", "be", "at", "in", "the", "for", "home", "room", "library", "class", "every", "day", "daily", "today", "ready", "his"}
+        fixed_batch = _make_valid_questions()
+        # Force a grouped order returned by the LLM: 2 fill_blank, 2 translate_pt_en, 2 error_correction, ...
+        grouped_order = sorted(fixed_batch, key=lambda q: AI_PRACTICE_TYPES.index(q["type"]))
+        captured_prompts = []
+
+        def handler(request):
+            body = json.loads(request.content.decode("utf-8"))
+            captured_prompts.append(body["messages"][0]["content"])
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"questions": grouped_order})}}]})
+
+        client = AIClient(
+            api_key="sk-or-v1-test",
+            provider="openrouter",
+            transport=httpx.MockTransport(handler),
+        )
+        scope = build_practice_scope(PHASE_1_TOPICS, {"g01_pronouns_be"}, "g02_present_simple_3rd", [], None)
+        batch, _meta = generate_practice_batch(client, scope, known, count=10, rng=random.Random(42))
+
+        assert len(batch) == 10
+        assert [q["id"] for q in batch] == [f"aiq_{i}" for i in range(1, 11)]
+        # Every question type must still be present
+        assert {q["type"] for q in batch} == set(AI_PRACTICE_TYPES)
+        # Order must differ from the grouped LLM order
+        assert [q["type"] for q in batch] != [q["type"] for q in grouped_order]
+        # No two consecutive questions share the same type
+        assert all(batch[i]["type"] != batch[i + 1]["type"] for i in range(len(batch) - 1))
+        # Prompt explicitly asks to include every type and vary the order
+        assert "include every type at least once" in captured_prompts[0].lower()
+
+    def test_backfills_missing_question_type_when_llm_returns_full_batch_without_all_types(self):
+        import random
+        from tutor.ai_practice import AI_PRACTICE_TYPES, build_practice_scope, generate_practice_batch
+
+        known = {"she", "he", "they", "work", "study", "read", "book", "check", "be", "at", "in", "the", "for", "home", "room", "library", "class", "every", "day", "daily", "today", "ready", "his"}
+        valid = _make_valid_questions()
+        # Drop sentence_order (q4, q9) and duplicate fill_blank (q1, q6) so batch has 10 valid items but only 4 types
+        missing_order_batch = [q for q in valid if q["type"] != "sentence_order"] + [
+            dict(valid[0], id="q_extra1", sentence="He ___ at home today.", full_sentence="He works at home today."),
+            dict(valid[5], id="q_extra2", sentence="We ___ ready for class.", full_sentence="We are ready for class."),
+        ]
+        calls = {"n": 0}
+
+        def handler(request):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"questions": missing_order_batch})}}]})
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"questions": [valid[3]]})}}]})
+
+        client = AIClient(
+            api_key="sk-or-v1-test",
+            provider="openrouter",
+            transport=httpx.MockTransport(handler),
+        )
+        scope = build_practice_scope(PHASE_1_TOPICS, {"g01_pronouns_be"}, "g02_present_simple_3rd", [], None)
+        batch, meta = generate_practice_batch(client, scope, known, count=10, rng=random.Random(7))
+
+        assert calls["n"] == 2
+        assert meta["retries_used"] == 1
+        assert len(batch) == 10
+        assert {q["type"] for q in batch} == set(AI_PRACTICE_TYPES)
+        assert all(batch[i]["type"] != batch[i + 1]["type"] for i in range(len(batch) - 1))
+
 
 class TestAIGradingAndFallback:
     def test_grades_with_openrouter_and_falls_back_on_failure(self):
@@ -304,6 +371,96 @@ class TestAIGradingAndFallback:
         assert fb["is_correct"] is True
         assert fb["source"] == "deterministic_fallback"
 
+    def test_complete_word_exposes_base_word_and_grades_suffix_with_prefix(self):
+        from tutor.ai_practice import (
+            assemble_complete_word,
+            grade_ai_practice_answer,
+            to_public_practice_question,
+        )
+
+        # Inflected word without explicit base_word derives lemma 'check' from 'checks'
+        q = {
+            "id": "aiq_cw",
+            "type": "complete_word",
+            "topic_id": "g02_present_simple_3rd",
+            "prompt_pt": "Complete a palavra:",
+            "sentence": "She che___ the report daily.",
+            "prefix": "che",
+            "full_sentence": "She checks the report daily.",
+            "expected_answer": "checks",
+            "grammar_tags": ["he_she_it", "spelling"],
+            "explanation_pt": "Com 'she', o verbo 'check' recebe -s: 'checks'.",
+        }
+        pub = to_public_practice_question(q, {"she", "the", "report", "daily", "check"})
+        assert pub["base_word"] == "check"
+        assert assemble_complete_word("che", "cks") == "checks"
+        assert assemble_complete_word("che", "checks") == "checks"
+
+        captured_prompts = []
+
+        def ok_handler(request):
+            body = json.loads(request.content.decode("utf-8"))
+            captured_prompts.append(body["messages"][0]["content"])
+            payload = {
+                "is_correct": True,
+                "explanation_pt": "Correto: 'checks' concorda com 'she'.",
+                "corrected_answer": "checks",
+                "b2_rewrite": "She reviews the report every day.",
+                "error_tag": "he_she_it",
+            }
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+        client = AIClient(api_key="sk-or-v1-test", provider="openrouter", transport=httpx.MockTransport(ok_handler))
+        res = grade_ai_practice_answer(client, q, "cks", "A2")
+        assert res["is_correct"] is True
+        assert res["evaluated_answer"] == "checks"
+        assert "base word shown to student: check" in captured_prompts[0].lower()
+        assert "resulting complete word" in captured_prompts[0].lower()
+        assert "'checks'" in captured_prompts[0].lower()
+
+        # Deterministic fallback also accepts suffix 'cks'
+        def fail_handler(request):
+            return httpx.Response(500, json={"error": "upstream"})
+
+        bad_client = AIClient(api_key="sk-or-v1-test", provider="openrouter", transport=httpx.MockTransport(fail_handler))
+        fb = grade_ai_practice_answer(bad_client, q, "cks", "A2")
+        assert fb["is_correct"] is True
+        assert fb["evaluated_answer"] == "checks"
+
+    def test_public_practice_question_provides_base_word_and_neutral_hard_prompt(self):
+        from tutor.ai_practice import to_public_practice_question
+
+        fill_q = {
+            "id": "aiq_fb",
+            "type": "fill_blank",
+            "topic_id": "g02_present_simple_3rd",
+            "prompt_pt": "Conjugue o verbo (work):",
+            "sentence": "She ___ every day.",
+            "full_sentence": "She works every day.",
+            "expected_answer": "works",
+            "grammar_tags": ["he_she_it"],
+        }
+        pub_fill = to_public_practice_question(fill_q, {"she", "every", "day", "work"})
+        assert pub_fill["base_word"] == "work"
+        assert pub_fill["prompt_hard_pt"] == "Complete a lacuna:"
+        assert "work" not in pub_fill["prompt_hard_pt"].lower()
+
+        cw_q = {
+            "id": "aiq_cw2",
+            "type": "complete_word",
+            "topic_id": "g02_present_simple_3rd",
+            "prompt_pt": 'Complete a palavra usando "check":',
+            "sentence": "He che___ his schedule.",
+            "prefix": "che",
+            "full_sentence": "He checks his schedule.",
+            "expected_answer": "checks",
+            "grammar_tags": ["he_she_it"],
+        }
+        pub_cw = to_public_practice_question(cw_q, {"he", "his", "schedule", "check"})
+        assert pub_cw["base_word"] == "check"
+        assert pub_cw["prompt_hard_pt"] == "Complete a palavra:"
+        assert "check" not in pub_cw["prompt_hard_pt"].lower()
+
 
 class TestAIPracticeAPIContract:
     def test_start_requires_configured_ai(self, tmp_path):
@@ -313,6 +470,39 @@ class TestAIPracticeAPIContract:
         res = client.post("/api/ai-practice/start", json={})
         assert res.status_code == 400
         assert "configur" in res.get_json()["error"].lower()
+
+    def test_start_accepts_custom_count_and_rejects_invalid_values(self, tmp_path):
+        app = create_app(db_path=tmp_path / "count.db")
+        app.config["TESTING"] = True
+        store = app.config["STORAGE"]
+        store.set_settings(ai_provider="openrouter", api_key="sk-or-v1-mock", ai_enabled=True)
+
+        def handler(request):
+            # Return 5 valid questions covering all 5 types
+            five = _make_valid_questions()[:5]
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps({"questions": five})}}]},
+            )
+
+        app.config["AI_CLIENT_FACTORY"] = lambda cfg: AIClient(
+            api_key=cfg["api_key"],
+            provider=cfg["ai_provider"],
+            model=cfg["ai_model"],
+            transport=httpx.MockTransport(handler),
+        )
+        client = app.test_client()
+
+        for bad in (0, -5, 31, "abc", True):
+            r_bad = client.post("/api/ai-practice/start", json={"count": bad})
+            assert r_bad.status_code == 400
+
+        res = client.post("/api/ai-practice/start", json={"count": 5})
+        assert res.status_code == 200
+        data = res.get_json()
+        assert len(data["questions"]) == 5
+        assert data["meta"]["requested"] == 5
+        assert len({q["type"] for q in data["questions"]}) == 5
 
     def test_full_10_question_flow_adds_errors_to_srs_and_updates_streak_only(self, tmp_path):
         app = create_app(db_path=tmp_path / "ai.db")

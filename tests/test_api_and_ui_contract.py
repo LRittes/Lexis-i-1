@@ -20,6 +20,10 @@ class TestUIAndInitialState:
         assert "Lexis i+1" in html
         assert "/static/styles.css" in html
         assert "/static/app.js" in html
+        assert 'id="error-modal-backdrop"' in html
+        assert 'id="error-modal"' in html
+        assert 'id="error-modal-body"' in html
+        assert 'id="error-modal-copy"' in html
 
     def test_initial_state_requires_diagnostic(self, tmp_path):
         client = _client(tmp_path)
@@ -164,6 +168,15 @@ class TestLessonLifecycleAndMasteryGate:
         # Start g02 and confirm cumulative recycling tag 'he_she_it' is reported
         g02 = client.post("/api/lessons/g02_present_simple_3rd/start").get_json()
         assert isinstance(g02["recycled_concepts"], list)
+        # Every lesson exercise exposes both Easy/Hard prompts and fill_blank exposes base_word
+        for ex in g02["exercises"]:
+            assert "prompt_hard" in ex
+            assert "prompt_hard_pt" in ex
+            assert "base_word" in ex
+        g02_fb = [ex for ex in g02["exercises"] if ex["type"] == "fill_blank"]
+        assert g02_fb and g02_fb[0]["base_word"]
+        assert g02_fb[0]["prompt_hard_pt"] == "Complete a lacuna:"
+        assert g02_fb[0]["base_word"].lower() not in g02_fb[0]["prompt_hard_pt"].lower()
 
 
 class TestVocabularyAnalyzeAndReviews:
@@ -403,6 +416,42 @@ class TestSettingsAndExport:
         assert "yyy" not in json.dumps(body)
         assert captured["cfg"]["ai_model"] == DEFAULT_GEMINI_MODEL
         assert captured["cfg"]["api_key"] == "AIza-direct-test"
+
+    def test_settings_test_returns_full_untruncated_error_detail_without_leaking_key(self, tmp_path):
+        import httpx
+        from tutor.ai_client import AIClient
+
+        app = create_app(db_path=tmp_path / "long_err.db")
+        app.config["TESTING"] = True
+        secret = "sk-or-v1-secret-long-err"
+        tail_marker = "COMPLETE_ERROR_TAIL_XYZ_987"
+        upstream_msg = (
+            f"Rate limit exceeded for token {secret}. "
+            + ("Please review your usage tier, organization limits, and retry-after header for more information. " * 5)
+            + tail_marker
+        )
+        assert len(upstream_msg) > 300
+
+        app.config["AI_CLIENT_FACTORY"] = lambda cfg: AIClient(
+            api_key=cfg["api_key"],
+            provider=cfg["ai_provider"],
+            model=cfg["ai_model"],
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(429, json={"error": {"message": upstream_msg}})
+            ),
+        )
+        client = app.test_client()
+        res = client.post(
+            "/api/settings/test",
+            json={"ai_provider": "openrouter", "ai_model": "openai/gpt-4o-mini", "api_key": secret},
+        )
+        assert res.status_code == 200
+        body = res.get_json()
+        assert body["valid"] is False
+        assert body["status_code"] == 429
+        assert tail_marker in body["detail"]
+        assert tail_marker in body["message"]
+        assert secret not in json.dumps(body)
 
     def test_settings_key_endpoint_returns_active_key_with_no_store_while_public_stays_masked(self, tmp_path):
         client = _client(tmp_path)

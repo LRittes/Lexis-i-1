@@ -399,3 +399,59 @@ class TestAIClientTestConnection:
         assert res2["model"] == "gemini-2.5-flash-lite"
         assert "/models/gemini-2.5-flash-lite:generateContent" in captured_urls[1]
 
+    @pytest.mark.parametrize("status_code", [400, 401, 403, 429])
+    def test_test_connection_preserves_full_long_error_detail_and_scrubs_key(self, status_code):
+        from tutor.ai_client import AIClient
+
+        secret = "sk-or-v1-long-secret-token+xyz/123"
+        long_tail = "END_OF_PROVIDER_DIAGNOSTIC_MARKER"
+        long_msg = (
+            f"Provider rejected request with key {secret}. "
+            + ("Additional diagnostic context explaining quota limits, retry policy, and project settings. " * 5)
+            + long_tail
+        )
+        assert len(long_msg) > 300
+
+        client = AIClient(
+            api_key=secret,
+            provider="openrouter",
+            model="openai/gpt-4o-mini",
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(status_code, json={"error": {"message": long_msg}})
+            ),
+        )
+        res = client.test_connection()
+        assert res["valid"] is False
+        assert res["status_code"] == status_code
+        assert long_tail in res["detail"]
+        assert len(res["detail"]) > 300
+        assert secret not in json.dumps(res)
+        assert "[oculta]" in res["detail"]
+        if status_code in {400, 429}:
+            assert long_tail in res["message"]
+        else:
+            assert secret not in res["message"]
+
+    def test_test_connection_network_error_populates_scrubbed_detail(self):
+        import urllib.parse
+        from tutor.ai_client import AIClient
+
+        secret = "AIza+Secret/NetworkKey=999"
+        encoded = urllib.parse.quote(secret, safe="")
+
+        def handler(req):
+            raise httpx.ConnectError(f"Failed connecting with ?key={encoded} and raw={secret}")
+
+        client = AIClient(
+            api_key=secret,
+            provider="gemini",
+            transport=httpx.MockTransport(handler),
+        )
+        res = client.test_connection()
+        assert res["valid"] is False
+        assert res["status_code"] is None
+        assert res["detail"]
+        assert secret not in json.dumps(res)
+        assert encoded not in json.dumps(res)
+        assert "[oculta]" in res["detail"]
+

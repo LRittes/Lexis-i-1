@@ -46,6 +46,21 @@
     </div>
   </div>
 
+  <div class="error-modal-backdrop" id="error-modal-backdrop" hidden>
+    <div class="error-modal" id="error-modal" role="dialog" aria-modal="true" aria-labelledby="error-modal-title">
+      <div class="error-modal-head">
+        <h2 class="error-modal-title" id="error-modal-title">Detalhes do erro</h2>
+        <button type="button" class="popover-close" id="error-modal-close" aria-label="Fechar">×</button>
+      </div>
+      <p class="error-modal-meta small muted" id="error-modal-meta" hidden></p>
+      <div class="error-modal-body" id="error-modal-body"></div>
+      <div class="error-modal-actions">
+        <button type="button" class="btn-secondary btn-compact" id="error-modal-copy">Copiar erro</button>
+        <button type="button" class="btn-primary btn-compact" id="error-modal-ok">Fechar</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="/static/app.js" defer></script>
