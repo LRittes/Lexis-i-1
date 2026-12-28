@@ -78,7 +78,7 @@ npm run test:frontend:cov
 ### Etapa 2A — Refinamento da Fase 1 e Qualidade de Vida
 - [x] **Botão "Testar conexão"** nas Configurações para validar chave e modelo da OpenRouter/Gemini antes de salvar.
 - [x] **Importação de backup JSON** (restaurar progresso exportado diretamente pela interface, preservando chaves de API locais).
-- [ ] **Painel de erros recorrentes** agrupando os tipos de falha mais frequentes por tag gramatical (ex.: `he_she_it`, `spelling`, `past_contrast`) para revisar antes de novas aulas.
+- [x] **Painel de erros recorrentes** agrupando os tipos de falha mais frequentes por tag gramatical (ex.: `he_she_it`, `spelling`, `past_contrast`) com contagem por origem (lição/IA) e atalho de revisão na tela Hoje.
 - [x] **Geração de exercícios completos extras via IA** (bateria configurável de 5/10/15/20 questões na tela Hoje, validadas pelo motor determinístico `i+1` e corrigidas pela IA com fallback local).
 - [ ] **Expansão do banco local de exemplos e vocabulário** (mais variações por tópico para evitar repetição ao refazer lições e incluir mais palavras da *Academic Word List* e vocabulário cotidiano de campus).
 - [ ] **Inspeção visual automatizada** em desktop (`1280x800`) e mobile (`390x844`).

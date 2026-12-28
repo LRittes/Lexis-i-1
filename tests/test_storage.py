@@ -323,3 +323,35 @@ class TestStorageTopicsSessionsAndSRS:
         for bad in invalid_payloads:
             with pytest.raises(ValueError):
                 store.import_state(bad)
+
+    def test_get_recurring_errors_aggregates_lessons_and_ai_practice(self, tmp_path):
+        store = Storage(tmp_path / "errs.db")
+        sid = store.create_session("g02_present_simple_3rd", ["e1"])
+        store.record_attempt(sid, "e1", "work", False, False, "grammar", ["he_she_it", "spelling"])
+        store.record_attempt(sid, "e2", "work", False, False, "grammar", ["he_she_it"])
+        store.record_attempt(sid, "e3", "works", True, False, None, ["he_she_it"])
+
+        ai_sid = store.create_ai_practice_session(None, [], {})
+        store.record_ai_practice_answer(
+            ai_sid,
+            "q1",
+            {"is_correct": False, "error_tag": "he_she_it"},
+        )
+        store.record_ai_practice_answer(
+            ai_sid,
+            "q2",
+            {"is_correct": False, "error_tag": "past_contrast"},
+        )
+        store.record_ai_practice_answer(
+            ai_sid,
+            "q3",
+            {"is_correct": True, "error_tag": "spelling"},
+        )
+
+        items = store.get_recurring_errors(limit=5)
+        assert items[0]["tag"] == "he_she_it"
+        assert items[0]["count"] == 3
+        assert items[0]["lesson_count"] == 2
+        assert items[0]["ai_count"] == 1
+        assert items[0]["last_seen_at"]
+        assert store.get_recent_error_tags(limit=2) == ["he_she_it", "past_contrast"]

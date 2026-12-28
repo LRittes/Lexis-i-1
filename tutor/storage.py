@@ -773,25 +773,46 @@ class Storage:
         return get_due_cards(self.get_all_srs_cards(), now=now)
 
     # ---------- AI Practice Sessions ----------
-    def get_recent_error_tags(self, limit: int = 8) -> List[str]:
-        counts: Dict[str, int] = {}
+    def get_recurring_errors(self, limit: int = 8) -> List[Dict[str, Any]]:
+        stats: Dict[str, Dict[str, Any]] = {}
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT grammar_tags_json FROM attempts WHERE is_correct = 0 ORDER BY id DESC LIMIT 40"
+                "SELECT grammar_tags_json, created_at FROM attempts WHERE is_correct = 0 ORDER BY id DESC LIMIT 100"
             ).fetchall()
             ai_rows = conn.execute(
-                "SELECT answers_json FROM ai_practice_sessions ORDER BY created_at DESC LIMIT 10"
+                "SELECT answers_json, created_at FROM ai_practice_sessions ORDER BY created_at DESC LIMIT 20"
             ).fetchall()
+
+        def _bump(tag_name: str, source: str, ts: str) -> None:
+            entry = stats.setdefault(
+                tag_name,
+                {"tag": tag_name, "count": 0, "lesson_count": 0, "ai_count": 0, "last_seen_at": ""},
+            )
+            entry["count"] += 1
+            entry[source] += 1
+            if ts and ts > entry["last_seen_at"]:
+                entry["last_seen_at"] = ts
+
         for r in rows:
+            ts = str(r["created_at"] or "")
             for tag in json.loads(r["grammar_tags_json"] or "[]"):
-                counts[tag] = counts.get(tag, 0) + 1
+                t = str(tag).strip()
+                if t:
+                    _bump(t, "lesson_count", ts)
         for r in ai_rows:
+            ts = str(r["created_at"] or "")
             ans_map = json.loads(r["answers_json"] or "{}")
-            for entry in ans_map.values():
-                if not entry.get("is_correct") and entry.get("error_tag"):
-                    tag = str(entry["error_tag"])
-                    counts[tag] = counts.get(tag, 0) + 1
-        return [tag for tag, _ in sorted(counts.items(), key=lambda kv: kv[1], reverse=True)[:limit]]
+            for ans in ans_map.values():
+                if not ans.get("is_correct") and ans.get("error_tag"):
+                    t = str(ans["error_tag"]).strip()
+                    if t:
+                        _bump(t, "ai_count", ts)
+
+        ordered = sorted(stats.values(), key=lambda item: (-item["count"], item["tag"]))
+        return ordered[:limit]
+
+    def get_recent_error_tags(self, limit: int = 8) -> List[str]:
+        return [item["tag"] for item in self.get_recurring_errors(limit=limit)]
 
     def create_ai_practice_session(
         self,

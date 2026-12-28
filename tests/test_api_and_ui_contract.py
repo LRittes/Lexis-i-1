@@ -532,3 +532,27 @@ class TestSettingsAndExport:
         assert body["summary"]["topics_imported"] == 1
         assert client.get("/api/state").get_json()["profile"]["cefr_level"] == "B1"
         assert client.get("/api/settings/key?provider=openrouter").get_json()["api_key"] == "sk-keep-me"
+
+    def test_recurring_errors_endpoint_enriches_labels_and_topic_links(self, tmp_path):
+        client = _client(tmp_path)
+        empty = client.get("/api/errors/recurring?limit=invalid")
+        assert empty.status_code == 200
+        assert empty.get_json() == {"total_errors": 0, "items": []}
+
+        store = client.application.config["STORAGE"]
+        sid = store.create_session("g02_present_simple_3rd", ["e1"])
+        store.record_attempt(sid, "e1", "wrong", False, False, "grammar", ["he_she_it", "custom_tag"])
+        store.record_attempt(sid, "e2", "wrong", False, False, "grammar", ["he_she_it"])
+
+        res = client.get("/api/errors/recurring?limit=5")
+        assert res.status_code == 200
+        body = res.get_json()
+        assert body["total_errors"] == 3
+        assert body["items"][0]["tag"] == "he_she_it"
+        assert body["items"][0]["label"] == "Concordância he/she/it"
+        assert body["items"][0]["count"] == 2
+        assert body["items"][0]["topic_id"] == "g01_pronouns_be"
+        assert body["items"][0]["topic_unlocked"] is True
+        assert body["items"][1]["label"] == "Custom tag"
+        assert body["items"][1]["topic_id"] is None
+        assert body["items"][1]["topic_unlocked"] is False

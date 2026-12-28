@@ -5,6 +5,7 @@ const state = {
   appState: null,
   lessonsData: null,
   dueReviews: [],
+  recurringErrors: { total_errors: 0, items: [] },
   reviewIndex: 0,
   reviewRevealed: false,
   diagnosticQuestions: [],
@@ -655,9 +656,14 @@ async function navigate(view) {
 
   if (view === "today") {
     await refreshCoreState();
-    const [lessons, due] = await Promise.all([api("/api/lessons"), api("/api/reviews/due")]);
+    const [lessons, due, recurring] = await Promise.all([
+      api("/api/lessons"),
+      api("/api/reviews/due"),
+      api("/api/errors/recurring?limit=6"),
+    ]);
     state.lessonsData = lessons;
     state.dueReviews = due.cards;
+    state.recurringErrors = recurring;
     state.reviewIndex = 0;
     state.reviewRevealed = false;
     renderTodayView();
@@ -889,6 +895,52 @@ function renderDiagnosticView() {
   });
 }
 
+function renderRecurringErrorsPanelHtml() {
+  const data = state.recurringErrors || { total_errors: 0, items: [] };
+  const items = Array.isArray(data.items) ? data.items : [];
+  if (items.length === 0) {
+    return `
+      <section class="panel" id="recurring-errors-panel">
+        <h2>Erros recorrentes</h2>
+        <p class="small muted">Nenhum erro recorrente registrado ainda. Conforme você pratica, os pontos gramaticais mais difíceis aparecem aqui.</p>
+      </section>`;
+  }
+  const maxCount = Math.max(...items.map((item) => Number(item.count) || 1), 1);
+  const rowsHtml = items
+    .map((item) => {
+      const pct = Math.round(((Number(item.count) || 0) / maxCount) * 100);
+      const sourceText = `${item.lesson_count} lição · ${item.ai_count} IA`;
+      const reviewBtnHtml =
+        item.topic_id && item.topic_unlocked
+          ? `<button type="button" class="btn-secondary btn-compact" data-review-error-topic="${esc(item.topic_id)}">Revisar</button>`
+          : "";
+      return `
+        <li class="recurring-error-row">
+          <div class="recurring-error-head">
+            <strong class="small">${esc(item.label || item.tag)}</strong>
+            <span class="small muted tabular">${item.count}×</span>
+          </div>
+          <div class="progress-track" aria-hidden="true">
+            <div class="progress-fill" style="width:${pct}%"></div>
+          </div>
+          <div class="recurring-error-meta">
+            <span class="small muted">${esc(sourceText)}</span>
+            ${reviewBtnHtml}
+          </div>
+        </li>`;
+    })
+    .join("");
+  return `
+    <section class="panel" id="recurring-errors-panel">
+      <div class="row-between">
+        <h2>Erros recorrentes</h2>
+        <span class="small muted tabular">${data.total_errors} total</span>
+      </div>
+      <p class="small muted">Pontos gramaticais com mais erros nas lições e na prática com IA.</p>
+      <ul class="recurring-error-list">${rowsHtml}</ul>
+    </section>`;
+}
+
 function renderTodayView() {
   const s = state.appState;
   const pct = s.total_topics_count > 0 ? Math.round((s.mastered_topics_count / s.total_topics_count) * 100) : 0;
@@ -1042,10 +1094,15 @@ function renderTodayView() {
           </div>
           <div id="quick-analyze-out"></div>
         </section>
+        ${renderRecurringErrorsPanelHtml()}
       </div>
     </div>`;
 
   document.getElementById("start-next-btn").addEventListener("click", () => startLesson(s.next_topic_id));
+
+  rootEl.querySelectorAll("[data-review-error-topic]").forEach((btn) => {
+    btn.addEventListener("click", () => startLesson(btn.getAttribute("data-review-error-topic")));
+  });
 
   const topicSelect = document.getElementById("ai-practice-topic-select");
   if (topicSelect) {

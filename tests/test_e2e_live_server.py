@@ -444,3 +444,7 @@ class TestE2ELiveServer:
             assert restored_state["profile"]["cefr_level"] == "B1+"
             assert restored_state["profile"]["diagnostic_completed"] is True
             assert restored_state["profile"]["streak_days"] == 7
+
+            rec_res = http.get("/api/errors/recurring?limit=5")
+            assert rec_res.status_code == 200
+            assert rec_res.json()["total_errors"] == 0

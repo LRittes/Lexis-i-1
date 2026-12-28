@@ -97,6 +97,44 @@ def _seed_initial_vocab(store: Storage, mastered_ids: Optional[Set[str]] = None)
     store.seed_vocabulary(rows, overwrite=False)
 
 
+GRAMMAR_TAG_LABELS = {
+    "academic_vocab": "Vocabulário acadêmico",
+    "affixes": "Prefixos e sufixos",
+    "articles_preps": "Artigos e preposições",
+    "aspect_contrast": "Contraste de aspecto verbal",
+    "collocations": "Collocations",
+    "conditionals": "Condicionais",
+    "connectors": "Conectivos lógicos",
+    "deduction": "Modais de dedução",
+    "do_does": "Auxiliares do/does",
+    "he_she_it": "Concordância he/she/it",
+    "indirect_questions": "Perguntas indiretas",
+    "modals": "Verbos modais",
+    "passive_voice": "Voz passiva",
+    "past_contrast": "Past Simple vs Present Perfect",
+    "past_simple": "Past Simple",
+    "present_continuous": "Present Continuous",
+    "present_perfect": "Present Perfect",
+    "present_simple_s": "Sufixo -s (Present Simple)",
+    "pronouns": "Pronomes",
+    "questions": "Formação de perguntas",
+    "relative_clauses": "Relative clauses",
+    "spelling": "Ortografia (spelling)",
+    "to_be": "Verbo to be",
+    "word_families": "Famílias de palavras",
+    "word_order": "Ordem das palavras",
+}
+
+
+def _build_tag_topic_map() -> Dict[str, tuple]:
+    mapping: Dict[str, tuple] = {}
+    for topic in PHASE_1_TOPICS:
+        for ex in topic.exercises:
+            for tag in ex.grammar_tags:
+                mapping.setdefault(tag, (topic.id, topic.title))
+    return mapping
+
+
 def _topic_status_sets(store: Storage) -> tuple:
     prog = store.get_topic_progress_map()
     mastered = {tid for tid, row in prog.items() if row["status"] == "mastered"}
@@ -825,6 +863,36 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
 
         client = _instantiate_provider_client(provider, candidate_key, model, app)
         return jsonify(client.test_connection())
+
+    @app.get("/api/errors/recurring")
+    def api_recurring_errors():
+        raw_limit = request.args.get("limit", "8")
+        try:
+            limit = max(1, min(25, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit = 8
+
+        all_items = store.get_recurring_errors(limit=100)
+        total_errors = sum(item["count"] for item in all_items)
+        _, mastered, in_progress = _topic_status_sets(store)
+        statuses = compute_topic_statuses(PHASE_1_TOPICS, mastered, in_progress)
+        tag_topics = _build_tag_topic_map()
+
+        enriched = []
+        for item in all_items[:limit]:
+            tag = item["tag"]
+            topic_id, topic_title = tag_topics.get(tag, (None, None))
+            topic_unlocked = bool(topic_id and statuses.get(topic_id) != "locked")
+            enriched.append(
+                {
+                    **item,
+                    "label": GRAMMAR_TAG_LABELS.get(tag, tag.replace("_", " ").capitalize()),
+                    "topic_id": topic_id,
+                    "topic_title": topic_title,
+                    "topic_unlocked": topic_unlocked,
+                }
+            )
+        return jsonify({"total_errors": total_errors, "items": enriched})
 
     @app.get("/api/export")
     def api_export():

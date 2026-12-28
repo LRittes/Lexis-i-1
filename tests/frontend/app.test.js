@@ -168,6 +168,11 @@ function mountApp(routes = {}, options = {}) {
       status: 200,
       json: { cards: [{ item_key: "vocab:punctual", prompt: "punctual", answer: "pontual", context_sentence: "He is punctual." }] },
     }),
+    "GET /api/errors/recurring": () => ({
+      ok: true,
+      status: 200,
+      json: { total_errors: 0, items: [] },
+    }),
     ...routes,
   };
 
@@ -1522,5 +1527,69 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     fire(refreshedInput, "change");
     await flushPromises();
     assert.match(doc.getElementById("toast").textContent, /Backup inválido/);
+  });
+
+  it("renders recurring errors panel with empty state, items, review shortcut, and fallback branches", async () => {
+    const { doc, context } = mountApp({
+      "GET /api/errors/recurring": () => ({
+        ok: true,
+        status: 200,
+        json: {
+          total_errors: 5,
+          items: [
+            {
+              tag: "he_she_it",
+              label: "Concordância he/she/it",
+              count: 3,
+              lesson_count: 2,
+              ai_count: 1,
+              topic_id: "g02_present_simple_3rd",
+              topic_title: "Present Simple",
+              topic_unlocked: true,
+            },
+            {
+              tag: "unknown_tag",
+              label: "",
+              count: 0,
+              lesson_count: 0,
+              ai_count: 0,
+              topic_id: null,
+              topic_title: null,
+              topic_unlocked: false,
+            },
+          ],
+        },
+      }),
+      "POST /api/lessons/g02_present_simple_3rd/start": () => ({
+        ok: true,
+        status: 200,
+        json: {
+          session_id: "ls_rev",
+          topic: { id: "g02_present_simple_3rd", title: "Present Simple", toefl_link: "Email", explanation: "E", toefl_tip: "T" },
+          recycled_labels: [],
+          examples: [],
+          exercises: [{ id: "e1", type: "fill_blank", prompt: "P", prompt_hard: "PH", sentence: "She ___." }],
+        },
+      }),
+    });
+    await flushPromises();
+
+    const panel = doc.getElementById("recurring-errors-panel");
+    assert.ok(panel);
+    assert.match(panel.textContent, /Concordância he\/she\/it/);
+    assert.match(panel.textContent, /unknown_tag/);
+    assert.match(panel.textContent, /5 total/);
+    assert.match(panel.textContent, /2 lição · 1 IA/);
+
+    // Review button opens the mapped lesson
+    doc.querySelector('[data-review-error-topic="g02_present_simple_3rd"]').click();
+    await flushPromises();
+    assert.match(doc.body.textContent, /Present Simple/);
+
+    // Empty and null fallback branches
+    vm.runInContext("state.recurringErrors = null; renderTodayView();", context);
+    assert.match(doc.getElementById("recurring-errors-panel").textContent, /Nenhum erro recorrente/);
+    vm.runInContext('state.recurringErrors = { total_errors: 0, items: "bad" }; renderTodayView();', context);
+    assert.match(doc.getElementById("recurring-errors-panel").textContent, /Nenhum erro recorrente/);
   });
 });
