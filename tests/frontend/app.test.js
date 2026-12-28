@@ -1048,6 +1048,6 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     const css = fs.readFileSync(path.join(ROOT_DIR, "static/styles.css"), "utf8");
     const match = css.match(/\.inline-spinner\s*\{[^}]*animation:\s*spin\s+([0-9.]+)s/s);
     assert.ok(match, "Expected .inline-spinner spin animation rule in styles.css");
-    assert.ok(Number(match[1]) >= 1.2, `Expected calm spinner duration >= 1.2s, got ${match[1]}s`);
+    assert.equal(Number(match[1]), 3, `Expected calm spinner duration 3s, got ${match[1]}s`);
   });
 });
