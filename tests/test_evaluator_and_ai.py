@@ -455,3 +455,65 @@ class TestAIClientTestConnection:
         assert encoded not in json.dumps(res)
         assert "[oculta]" in res["detail"]
 
+    def test_openrouter_429_provider_returned_error_extracts_metadata_and_scrubs_secret(self):
+        from tutor.ai_client import AIClient
+
+        secret = "sk-or-v1-meta-secret-999"
+        # 1. Both provider_name and JSON raw error message
+        client1 = AIClient(
+            api_key=secret,
+            provider="openrouter",
+            model="google/gemma-3-27b-it:free",
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    429,
+                    json={
+                        "error": {
+                            "message": "Provider returned error",
+                            "code": 429,
+                            "metadata": {
+                                "provider_name": "Google AI Studio",
+                                "raw": json.dumps({"error": {"message": f"Upstream quota exceeded for {secret}"}}),
+                            },
+                        }
+                    },
+                )
+            ),
+        )
+        res1 = client1.test_connection()
+        assert res1["valid"] is False
+        assert res1["status_code"] == 429
+        assert "Google AI Studio" in res1["detail"]
+        assert "Upstream quota exceeded" in res1["detail"]
+        assert "upstream" in res1["message"].lower()
+        assert secret not in json.dumps(res1)
+        assert "[oculta]" in res1["detail"]
+
+        # 2. Only provider_name
+        client2 = AIClient(
+            api_key=secret,
+            provider="openrouter",
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    429,
+                    json={"error": {"message": "Provider returned error", "metadata": {"provider_name": "Venice"}}},
+                )
+            ),
+        )
+        res2 = client2.test_connection()
+        assert res2["detail"] == "Provider returned error (Venice)"
+
+        # 3. Only plain-text raw metadata
+        client3 = AIClient(
+            api_key=secret,
+            provider="openrouter",
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    429,
+                    json={"error": {"message": "Provider returned error", "metadata": {"raw": "temporarily rate-limited"}}},
+                )
+            ),
+        )
+        res3 = client3.test_connection()
+        assert res3["detail"] == "Provider returned error: temporarily rate-limited"
+

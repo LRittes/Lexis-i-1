@@ -93,7 +93,25 @@ class AIClient:
             if isinstance(err_json, dict):
                 err_obj = err_json.get("error")
                 if isinstance(err_obj, dict) and err_obj.get("message"):
-                    detail = str(err_obj["message"])
+                    detail = str(err_obj["message"]).strip()
+                    metadata = err_obj.get("metadata")
+                    if isinstance(metadata, dict):
+                        prov_name = str(metadata.get("provider_name") or "").strip()
+                        raw_meta = str(metadata.get("raw") or "").strip()
+                        if raw_meta:
+                            raw_parsed = _parse_json_text(raw_meta)
+                            if (
+                                isinstance(raw_parsed, dict)
+                                and isinstance(raw_parsed.get("error"), dict)
+                                and raw_parsed["error"].get("message")
+                            ):
+                                raw_meta = str(raw_parsed["error"]["message"]).strip()
+                        if prov_name and raw_meta:
+                            detail = f"{detail} ({prov_name}): {raw_meta}"
+                        elif prov_name:
+                            detail = f"{detail} ({prov_name})"
+                        elif raw_meta:
+                            detail = f"{detail}: {raw_meta}"
                 elif isinstance(err_obj, str) and err_obj.strip():
                     detail = err_obj
                 elif isinstance(err_json.get("message"), str) and err_json["message"].strip():
@@ -180,7 +198,13 @@ class AIClient:
         elif status == 404:
             msg = f"Modelo não encontrado: '{self.model}'. Verifique o identificador do modelo."
         elif status == 429:
-            msg = "Limite de requisições atingido. Tente novamente em instantes."
+            if "provider returned error" in detail.lower():
+                msg = (
+                    "Limite de requisições atingido no provedor upstream do modelo no OpenRouter. "
+                    "Aguarde alguns instantes, troque o modelo ou use sua chave secundária."
+                )
+            else:
+                msg = "Limite de requisições atingido. Tente novamente em instantes."
         elif status == 400:
             msg = "Requisição rejeitada pelo provedor (verifique chave e modelo)."
         else:
