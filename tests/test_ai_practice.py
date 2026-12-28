@@ -1,0 +1,394 @@
+"""Tests for the 10-question AI practice feature with strict i+1 validation and SRS error tracking."""
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+
+from tutor.ai_client import AIClient
+from tutor.curriculum_data import PHASE_1_TOPICS
+from tutor.web import create_app
+
+
+def _make_valid_questions():
+    """Return 10 structurally valid i+1 questions covering all 5 types."""
+    return [
+        {
+            "id": "q1",
+            "type": "fill_blank",
+            "topic_id": "g02_present_simple_3rd",
+            "prompt_pt": "Complete com a forma correta do verbo (work):",
+            "sentence": "She ___ at home every day.",
+            "full_sentence": "She works at home every day.",
+            "expected_answer": "works",
+            "grammar_tags": ["he_she_it", "present_simple_s"],
+            "explanation_pt": "Com 'she', adicione -s ao verbo no Present Simple.",
+        },
+        {
+            "id": "q2",
+            "type": "translate_pt_en",
+            "topic_id": "g02_present_simple_3rd",
+            "prompt_pt": "Traduza para o ingles:",
+            "sentence_pt": "Ele estuda todos os dias.",
+            "full_sentence": "He studies every day.",
+            "expected_answer": "He studies every day.",
+            "grammar_tags": ["he_she_it", "present_simple_s"],
+            "explanation_pt": "Com 'he', 'study' vira 'studies'.",
+        },
+        {
+            "id": "q3",
+            "type": "error_correction",
+            "topic_id": "g02_present_simple_3rd",
+            "prompt_pt": "Corrija a frase:",
+            "sentence": "She work at the library.",
+            "full_sentence": "She works at the library.",
+            "expected_answer": "She works at the library.",
+            "grammar_tags": ["he_she_it"],
+            "explanation_pt": "Terceira pessoa exige -s: 'works'.",
+        },
+        {
+            "id": "q4",
+            "type": "sentence_order",
+            "topic_id": "g01_pronouns_be",
+            "prompt_pt": "Ordene as palavras:",
+            "tokens": ["ready.", "is", "She"],
+            "full_sentence": "She is ready.",
+            "expected_answer": "She is ready.",
+            "grammar_tags": ["to_be", "he_she_it"],
+            "explanation_pt": "Ordem afirmativa: sujeito + verbo to be + adjetivo.",
+        },
+        {
+            "id": "q5",
+            "type": "complete_word",
+            "topic_id": "g02_present_simple_3rd",
+            "prompt_pt": "Complete a palavra (agenda):",
+            "sentence": "He checks his sch_____ daily.",
+            "prefix": "sch",
+            "full_sentence": "He checks his schedule daily.",
+            "expected_answer": "schedule",
+            "grammar_tags": ["spelling", "he_she_it"],
+            "explanation_pt": "Grafia correta: 'schedule'.",
+        },
+        {
+            "id": "q6",
+            "type": "fill_blank",
+            "topic_id": "g01_pronouns_be",
+            "prompt_pt": "Complete com am, is ou are:",
+            "sentence": "They ___ ready for class.",
+            "full_sentence": "They are ready for class.",
+            "expected_answer": "are",
+            "grammar_tags": ["to_be"],
+            "explanation_pt": "O sujeito 'they' exige 'are'.",
+        },
+        {
+            "id": "q7",
+            "type": "translate_pt_en",
+            "topic_id": "g01_pronouns_be",
+            "prompt_pt": "Traduza para o ingles:",
+            "sentence_pt": "Ela e pontual.",
+            "full_sentence": "She is punctual.",
+            "expected_answer": "She is punctual.",
+            "grammar_tags": ["to_be", "he_she_it"],
+            "explanation_pt": "Use 'is' com 'she'.",
+        },
+        {
+            "id": "q8",
+            "type": "error_correction",
+            "topic_id": "g01_pronouns_be",
+            "prompt_pt": "Corrija o erro:",
+            "sentence": "He are in the room.",
+            "full_sentence": "He is in the room.",
+            "expected_answer": "He is in the room.",
+            "grammar_tags": ["to_be", "he_she_it"],
+            "explanation_pt": "Use 'is' com 'he'.",
+        },
+        {
+            "id": "q9",
+            "type": "sentence_order",
+            "topic_id": "g02_present_simple_3rd",
+            "prompt_pt": "Ordene a frase:",
+            "tokens": ["reads", "She", "books."],
+            "full_sentence": "She reads books.",
+            "expected_answer": "She reads books.",
+            "grammar_tags": ["he_she_it"],
+            "explanation_pt": "Sujeito + verbo com -s + objeto.",
+        },
+        {
+            "id": "q10",
+            "type": "complete_word",
+            "topic_id": "g01_pronouns_be",
+            "prompt_pt": "Complete a palavra (pontual):",
+            "sentence": "He is pun_____ today.",
+            "prefix": "pun",
+            "full_sentence": "He is punctual today.",
+            "expected_answer": "punctual",
+            "grammar_tags": ["spelling", "he_she_it"],
+            "explanation_pt": "Grafia correta: 'punctual'.",
+        },
+    ]
+
+
+class TestScopeAndValidator:
+    def test_build_practice_scope_smart_mix_and_topic_filter(self):
+        from tutor.ai_practice import build_practice_scope
+
+        mix = build_practice_scope(
+            all_topics=PHASE_1_TOPICS,
+            mastered_ids={"g01_pronouns_be"},
+            next_topic_id="g02_present_simple_3rd",
+            recent_error_tags=["he_she_it", "spelling"],
+            selected_topic_id=None,
+        )
+        assert mix["mode"] == "smart_mix"
+        topic_ids = [t.id for t in mix["topics"]]
+        assert "g01_pronouns_be" in topic_ids
+        assert "g02_present_simple_3rd" in topic_ids
+        assert "spelling" in mix["error_tags"]
+
+        single = build_practice_scope(
+            all_topics=PHASE_1_TOPICS,
+            mastered_ids={"g01_pronouns_be"},
+            next_topic_id="g02_present_simple_3rd",
+            recent_error_tags=["he_she_it"],
+            selected_topic_id="g02_present_simple_3rd",
+        )
+        assert single["mode"] == "single_topic"
+        assert [t.id for t in single["topics"]] == ["g02_present_simple_3rd"]
+        assert "to_be" in single["recycled_tags"]
+
+    def test_validate_ai_question_i1_accepts_valid_and_rejects_too_hard_or_malformed(self):
+        from tutor.ai_practice import validate_ai_question_i1
+
+        known = {"she", "he", "work", "at", "home", "every", "day", "study", "be", "ready", "library", "the"}
+
+        ok_q = _make_valid_questions()[0]
+        is_ok, reason, rejected = validate_ai_question_i1(ok_q, known)
+        assert is_ok is True
+        assert reason == ""
+        assert rejected == []
+
+        too_hard = {
+            "id": "bad1",
+            "type": "translate_pt_en",
+            "prompt_pt": "Traduza:",
+            "sentence_pt": "Ela analisou meticulosamente a hipotese.",
+            "full_sentence": "She meticulously scrutinized the unprecedented hypothesis.",
+            "expected_answer": "She meticulously scrutinized the unprecedented hypothesis.",
+        }
+        is_ok, reason, rejected = validate_ai_question_i1(too_hard, known)
+        assert is_ok is False
+        assert reason == "too_hard"
+        assert len(rejected) >= 2
+
+        bad_order = {
+            "id": "bad2",
+            "type": "sentence_order",
+            "prompt_pt": "Ordene:",
+            "full_sentence": "She is ready.",
+            "expected_answer": "She is ready.",
+        }
+        is_ok, reason, _ = validate_ai_question_i1(bad_order, known)
+        assert is_ok is False
+        assert reason == "missing_tokens"
+
+        bad_complete = {
+            "id": "bad3",
+            "type": "complete_word",
+            "prompt_pt": "Complete:",
+            "sentence": "She is ___.",
+            "full_sentence": "She is ready.",
+            "expected_answer": "ready",
+        }
+        is_ok, reason, _ = validate_ai_question_i1(bad_complete, known)
+        assert is_ok is False
+        assert reason == "missing_prefix"
+
+        bad_translate = {
+            "id": "bad4",
+            "type": "translate_pt_en",
+            "prompt_pt": "Traduza:",
+            "full_sentence": "She works daily.",
+            "expected_answer": "She works daily.",
+        }
+        is_ok, reason, _ = validate_ai_question_i1(bad_translate, known)
+        assert is_ok is False
+        assert reason == "missing_sentence_pt"
+
+
+class TestBatchGenerationWithRetry:
+    def test_retries_only_rejected_items_and_returns_10_valid_i1_questions(self):
+        from tutor.ai_practice import build_practice_scope, generate_practice_batch
+
+        known = {"she", "he", "they", "work", "study", "read", "book", "check", "be", "at", "in", "the", "for", "home", "room", "library", "class", "every", "day", "daily", "today", "ready", "his"}
+        calls = {"n": 0, "prompts": []}
+
+        def handler(request):
+            calls["n"] += 1
+            body = json.loads(request.content.decode("utf-8"))
+            calls["prompts"].append(body["messages"][0]["content"])
+            valid = _make_valid_questions()
+            if calls["n"] == 1:
+                # Corrupt 2 items with >= 2 unknown words
+                batch = list(valid)
+                batch[1] = {
+                    "id": "q2",
+                    "type": "translate_pt_en",
+                    "prompt_pt": "Traduza:",
+                    "sentence_pt": "Ela analisou tudo.",
+                    "full_sentence": "She meticulously scrutinized unprecedented protocols.",
+                    "expected_answer": "She meticulously scrutinized unprecedented protocols.",
+                }
+                batch[7] = {
+                    "id": "q8",
+                    "type": "error_correction",
+                    "prompt_pt": "Corrija:",
+                    "sentence": "He obliterate ambiguous conjectures.",
+                    "full_sentence": "He obliterates ambiguous conjectures.",
+                    "expected_answer": "He obliterates ambiguous conjectures.",
+                }
+                return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"questions": batch})}}]})
+            # Retry call returns 2 clean replacements
+            replacements = [valid[1], valid[7]]
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"questions": replacements})}}]})
+
+        client = AIClient(
+            api_key="sk-or-v1-test",
+            provider="openrouter",
+            transport=httpx.MockTransport(handler),
+        )
+        scope = build_practice_scope(PHASE_1_TOPICS, {"g01_pronouns_be"}, "g02_present_simple_3rd", [], None)
+        batch, meta = generate_practice_batch(client, scope, known, count=10)
+        assert calls["n"] == 2
+        assert meta["retries_used"] == 1
+        assert len(batch) == 10
+        assert "scrutinized" in calls["prompts"][1].lower() or "meticulously" in calls["prompts"][1].lower()
+
+    def test_unconfigured_ai_client_raises_value_error(self):
+        from tutor.ai_practice import build_practice_scope, generate_practice_batch
+
+        client = AIClient(api_key=None, provider="openrouter")
+        scope = build_practice_scope(PHASE_1_TOPICS, set(), "g01_pronouns_be", [], None)
+        with pytest.raises(ValueError):
+            generate_practice_batch(client, scope, {"she", "be"}, count=10)
+
+
+class TestAIGradingAndFallback:
+    def test_grades_with_openrouter_and_falls_back_on_failure(self):
+        from tutor.ai_practice import grade_ai_practice_answer
+
+        q = _make_valid_questions()[1]  # translate_pt_en
+
+        def ok_handler(request):
+            payload = {
+                "is_correct": False,
+                "explanation_pt": "Com 'he', o verbo 'study' recebe -ies: 'studies'.",
+                "corrected_answer": "He studies every day.",
+                "b2_rewrite": "He dedicates time to studying on a daily basis.",
+                "error_tag": "he_she_it",
+            }
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+        client = AIClient(api_key="sk-or-v1-test", provider="openrouter", transport=httpx.MockTransport(ok_handler))
+        res = grade_ai_practice_answer(client, q, "He study every day.", "A2")
+        assert res["is_correct"] is False
+        assert res["source"] == "openrouter"
+        assert res["b2_rewrite"].startswith("He dedicates")
+        assert res["error_tag"] == "he_she_it"
+
+        def fail_handler(request):
+            return httpx.Response(500, json={"error": "upstream"})
+
+        bad_client = AIClient(api_key="sk-or-v1-test", provider="openrouter", transport=httpx.MockTransport(fail_handler))
+        fb = grade_ai_practice_answer(bad_client, q, "He studies every day.", "A2")
+        assert fb["is_correct"] is True
+        assert fb["source"] == "deterministic_fallback"
+
+
+class TestAIPracticeAPIContract:
+    def test_start_requires_configured_ai(self, tmp_path):
+        app = create_app(db_path=tmp_path / "noai.db")
+        app.config["TESTING"] = True
+        client = app.test_client()
+        res = client.post("/api/ai-practice/start", json={})
+        assert res.status_code == 400
+        assert "configur" in res.get_json()["error"].lower()
+
+    def test_full_10_question_flow_adds_errors_to_srs_and_updates_streak_only(self, tmp_path):
+        app = create_app(db_path=tmp_path / "ai.db")
+        app.config["TESTING"] = True
+        store = app.config["STORAGE"]
+        store.set_settings(ai_provider="openrouter", api_key="sk-or-v1-mock", ai_enabled=True)
+
+        def handler(request):
+            body = json.loads(request.content.decode("utf-8"))
+            prompt_text = body["messages"][0]["content"]
+            if "generate" in prompt_text.lower() or "questions" in prompt_text.lower():
+                return httpx.Response(
+                    200,
+                    json={"choices": [{"message": {"content": json.dumps({"questions": _make_valid_questions()})}}]},
+                )
+            # Grading call
+            is_wrong = "WRONG" in prompt_text
+            payload = {
+                "is_correct": not is_wrong,
+                "explanation_pt": "Verifique a concordancia de terceira pessoa." if is_wrong else "Resposta correta.",
+                "corrected_answer": "He studies every day.",
+                "b2_rewrite": "He studies consistently each day.",
+                "error_tag": "he_she_it",
+            }
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+        app.config["AI_CLIENT_FACTORY"] = lambda cfg: AIClient(
+            api_key=cfg["api_key"],
+            provider=cfg["ai_provider"],
+            model=cfg["ai_model"],
+            transport=httpx.MockTransport(handler),
+        )
+
+        client = app.test_client()
+        start = client.post("/api/ai-practice/start", json={})
+        assert start.status_code == 200
+        data = start.get_json()
+        sid = data["session_id"]
+        questions = data["questions"]
+        assert len(questions) == 10
+        for q in questions:
+            assert "expected_answer" not in q
+            assert "full_sentence" not in q
+        # Ensure annotated i+1 tokens exist on English sentence items
+        assert any("tokens_analysis" in q for q in questions)
+
+        # Submit 1 wrong answer -> must enqueue an SRS error card
+        ans_wrong = client.post(
+            f"/api/ai-practice/{sid}/answer",
+            json={"question_id": questions[0]["id"], "answer": "WRONG"},
+        )
+        assert ans_wrong.status_code == 200
+        wdata = ans_wrong.get_json()
+        assert wdata["is_correct"] is False
+        assert wdata["added_to_srs"] is True
+        assert wdata["source"] == "openrouter"
+        srs_cards = store.get_all_srs_cards()
+        assert any(c.item_type == "error" for c in srs_cards)
+
+        # Submit remaining 9 answers as correct
+        for q in questions[1:]:
+            r = client.post(
+                f"/api/ai-practice/{sid}/answer",
+                json={"question_id": q["id"], "answer": "ok answer"},
+            )
+            assert r.status_code == 200
+            assert r.get_json()["is_correct"] is True
+
+        comp = client.post(f"/api/ai-practice/{sid}/complete")
+        assert comp.status_code == 200
+        cdata = comp.get_json()
+        assert cdata["correct_count"] == 9
+        assert cdata["total"] == 10
+        assert cdata["srs_added_count"] == 1
+
+        # Streak updated, but Phase 1 topic mastery NOT bypassed!
+        state = client.get("/api/state").get_json()
+        assert state["profile"]["streak_days"] >= 1
+        assert state["mastered_topics_count"] == 0
