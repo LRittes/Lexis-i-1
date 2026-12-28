@@ -371,6 +371,27 @@ class TestAIGradingAndFallback:
         assert fb["is_correct"] is True
         assert fb["source"] == "deterministic_fallback"
 
+    def test_handles_top_level_json_list_response_without_attribute_error(self):
+        from tutor.ai_practice import build_practice_scope, generate_practice_batch, grade_ai_practice_answer
+
+        known = {"she", "he", "they", "work", "study", "read", "book", "check", "be", "at", "in", "the", "for", "home", "room", "library", "class", "every", "day", "daily", "today", "ready", "his"}
+        raw_list = _make_valid_questions()
+
+        def list_handler(request):
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(raw_list)}}]})
+
+        client = AIClient(api_key="sk-or-v1-test", provider="openrouter", transport=httpx.MockTransport(list_handler))
+        scope = build_practice_scope(PHASE_1_TOPICS, {"g01_pronouns_be"}, "g02_present_simple_3rd", [], None)
+        batch, _meta = generate_practice_batch(client, scope, known, count=10)
+        assert len(batch) == 10
+
+        # Non-dict JSON list must degrade gracefully on dict-expecting endpoints
+        extra = client.generate_extra_i1("T", known, "reliable", "She reads a book.")
+        assert extra["source"] == "local_fallback"
+        assert client.evaluate_writing("p", "She reads.", "A2") is None
+        fb = grade_ai_practice_answer(client, raw_list[1], "He studies every day.", "A2")
+        assert fb["source"] == "deterministic_fallback"
+
     def test_complete_word_exposes_base_word_and_grades_suffix_with_prefix(self):
         from tutor.ai_practice import (
             assemble_complete_word,

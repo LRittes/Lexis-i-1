@@ -4,7 +4,7 @@ import json
 import re
 import time
 import urllib.parse
-from typing import Dict, Optional, Set
+from typing import Any, Dict, Optional, Set
 
 import httpx
 
@@ -20,7 +20,7 @@ DEFAULT_GEMINI_URL = (
 _FENCE_PATTERN = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
 
 
-def _parse_json_text(text: str) -> Optional[Dict]:
+def _parse_json_text(text: str) -> Optional[Any]:
     raw = (text or "").strip()
     if not raw:
         return None
@@ -199,7 +199,7 @@ class AIClient:
             "detail": detail,
         }
 
-    def _call_json(self, prompt: str, timeout: Optional[float] = None) -> Optional[Dict]:
+    def _call_json(self, prompt: str, timeout: Optional[float] = None) -> Optional[Any]:
         self.last_status_code = None
         self.last_failed = False
         self.last_error_reason = ""
@@ -291,7 +291,7 @@ class AIClient:
             "Respond strictly as JSON with keys 'sentence' and 'pt_translation' (in Brazilian Portuguese)."
         )
         parsed = self._call_json(prompt)
-        if parsed and isinstance(parsed.get("sentence"), str):
+        if isinstance(parsed, dict) and isinstance(parsed.get("sentence"), str):
             candidate = parsed["sentence"].strip()
             analysis = analyze_sentence(candidate, known_words, translations=translations)
             if analysis.is_valid_input:
@@ -330,7 +330,7 @@ class AIClient:
             "Respond strictly as JSON with keys: 'grammar_spelling', 'naturalness_vocab', 'b2_rewrite'."
         )
         parsed = self._call_json(llm_prompt)
-        if parsed and all(isinstance(parsed.get(k), str) for k in ("grammar_spelling", "naturalness_vocab", "b2_rewrite")):
+        if isinstance(parsed, dict) and all(isinstance(parsed.get(k), str) for k in ("grammar_spelling", "naturalness_vocab", "b2_rewrite")):
             return {
                 "grammar_spelling": parsed["grammar_spelling"].strip(),
                 "naturalness_vocab": parsed["naturalness_vocab"].strip(),
@@ -387,7 +387,9 @@ class AIClient:
         )
         req_timeout = max(25.0, min(60.0, 15.0 + count * 1.5))
         parsed = self._call_json(llm_prompt, timeout=req_timeout)
-        if parsed and isinstance(parsed.get("questions"), list):
+        if isinstance(parsed, list):
+            return parsed
+        if isinstance(parsed, dict) and isinstance(parsed.get("questions"), list):
             return parsed["questions"]
         return None
 
@@ -436,7 +438,7 @@ class AIClient:
             "'is_correct' (boolean), 'explanation_pt' (string), 'corrected_answer' (string), 'b2_rewrite' (string), 'error_tag' (string)."
         )
         parsed = self._call_json(llm_prompt, timeout=18.0)
-        if not parsed or not isinstance(parsed.get("is_correct"), bool):
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("is_correct"), bool):
             return None
         return {
             "is_correct": parsed["is_correct"],
