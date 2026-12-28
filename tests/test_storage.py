@@ -2,6 +2,8 @@
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from tutor.models import SRSCard
 from tutor.storage import Storage
 
@@ -254,3 +256,70 @@ class TestStorageTopicsSessionsAndSRS:
         assert "vocabulary" in exported
         assert "topics" in exported
         assert "SECRET" not in str(exported)
+
+    def test_import_state_restores_progress_and_preserves_api_keys(self, tmp_path):
+        src = Storage(tmp_path / "src.db")
+        src.update_profile(cefr_level="B1", diagnostic_completed=True, diagnostic_score=4)
+        src.record_study_day(today_str="2026-12-27")
+        src.record_study_day(today_str="2026-12-28")
+        src.set_topic_progress("g01_pronouns_be", "mastered", 0.9, 1)
+        src.seed_vocabulary([("punctual", "pontual", "adj", "A2", "known")])
+        src.upsert_srs_card(
+            SRSCard(
+                item_key="vocab:punctual",
+                item_type="vocab",
+                prompt="punctual",
+                answer="pontual",
+                interval_days=3,
+                ease_factor=2.5,
+                repetitions=1,
+                lapses=0,
+                due_at="2026-12-30T00:00:00+00:00",
+                context_sentence="He is punctual.",
+            )
+        )
+        backup = src.export_state()
+
+        dst = Storage(tmp_path / "dst.db")
+        dst.set_settings(openrouter_api_key="KEEP_SECRET", ai_enabled=True)
+        summary = dst.import_state(backup)
+
+        assert summary == {
+            "profile_updated": True,
+            "topics_imported": 1,
+            "vocabulary_imported": 1,
+            "srs_cards_imported": 1,
+        }
+        assert dst.get_profile()["cefr_level"] == "B1"
+        assert dst.get_profile()["streak_days"] == 2
+        assert dst.get_topic_progress_map()["g01_pronouns_be"]["status"] == "mastered"
+        assert dst.list_vocabulary()[0]["lemma"] == "punctual"
+        assert dst.get_all_srs_cards()[0].item_key == "vocab:punctual"
+        # Existing API key stays intact
+        assert dst.get_settings_internal()["openrouter_api_key"] == "KEEP_SECRET"
+
+    def test_import_state_partial_payload_and_validation_errors(self, tmp_path):
+        store = Storage(tmp_path / "val.db")
+        # Partial payload with only profile
+        res = store.import_state({"profile": {"cefr_level": "B1", "diagnostic_completed": True}})
+        assert res["profile_updated"] is True
+        assert res["topics_imported"] == 0
+        assert res["vocabulary_imported"] == 0
+        assert res["srs_cards_imported"] == 0
+
+        invalid_payloads = [
+            "not-a-dict",
+            {"settings": {}},
+            {"profile": "bad"},
+            {"topics": []},
+            {"topics": {"g01": "bad"}},
+            {"topics": {"g01": {"status": "weird"}}},
+            {"vocabulary": {}},
+            {"vocabulary": [{"lemma": ""}]},
+            {"vocabulary": [{"lemma": "ok", "status": "weird"}]},
+            {"srs_cards": {}},
+            {"srs_cards": [{"item_key": ""}]},
+        ]
+        for bad in invalid_payloads:
+            with pytest.raises(ValueError):
+                store.import_state(bad)

@@ -2064,6 +2064,8 @@ function renderSettingsView() {
       <p class="small muted">Todos os dados ficam salvos localmente em SQLite.</p>
       <div class="action-row">
         <button type="button" class="btn-secondary" id="export-btn">Exportar progresso (JSON)</button>
+        <button type="button" class="btn-secondary" id="import-btn">Importar backup (JSON)</button>
+        <input type="file" id="import-file-input" accept="application/json,.json" hidden>
         <button type="button" class="btn-secondary" id="redo-diag-btn">Refazer diagnóstico</button>
         <button type="button" class="btn-secondary btn-danger" id="reset-all-btn">Zerar progresso</button>
       </div>
@@ -2256,6 +2258,50 @@ function renderSettingsView() {
       URL.revokeObjectURL(url);
     } catch (err) {
       showErrorToast(err, { title: "Erro ao exportar progresso" });
+    }
+  });
+
+  const importFileInput = document.getElementById("import-file-input");
+  document.getElementById("import-btn").addEventListener("click", () => {
+    importFileInput.click();
+  });
+
+  importFileInput.addEventListener("change", async () => {
+    const file = importFileInput.files && importFileInput.files[0];
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      let payload;
+      try {
+        payload = JSON.parse(rawText);
+      } catch (parseErr) {
+        showErrorToast("Arquivo JSON inválido.", {
+          detail: parseErr.message,
+          title: "Erro ao importar backup",
+        });
+        return;
+      }
+      if (
+        !window.confirm(
+          "Importar este backup substituirá seu progresso atual (perfil, trilha, vocabulário e revisões). Deseja continuar?"
+        )
+      ) {
+        return;
+      }
+      const res = await api("/api/import", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      await refreshCoreState();
+      const s = res.summary;
+      showToast(
+        `Backup importado: ${s.topics_imported} tópico(s), ${s.vocabulary_imported} palavra(s) e ${s.srs_cards_imported} revisão(ões).`
+      );
+      renderSettingsView();
+    } catch (err) {
+      showErrorToast(err, { title: "Erro ao importar backup" });
+    } finally {
+      importFileInput.value = "";
     }
   });
 

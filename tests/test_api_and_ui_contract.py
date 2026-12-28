@@ -503,3 +503,32 @@ class TestSettingsAndExport:
         cleared = client.get("/api/settings/key").get_json()
         assert cleared["has_api_key"] is False
         assert cleared["api_key"] == ""
+
+    def test_import_endpoint_validates_payload_and_preserves_keys(self, tmp_path):
+        client = _client(tmp_path)
+        client.post(
+            "/api/settings",
+            json={"openrouter_api_key": "sk-keep-me", "ai_enabled": True},
+        )
+        # Non-dict JSON body -> 400
+        assert client.post("/api/import", json=["bad"]).status_code == 400
+        # Missing recognized section -> 400
+        assert client.post("/api/import", json={"foo": "bar"}).status_code == 400
+        # Invalid vocabulary status -> 400
+        assert client.post("/api/import", json={"vocabulary": [{"lemma": "x", "status": "bogus"}]}).status_code == 400
+
+        # Valid backup restores profile/vocab/topics/srs without overriding saved key
+        backup = {
+            "profile": {"cefr_level": "B1", "diagnostic_completed": True, "diagnostic_score": 5, "streak_days": 4},
+            "settings": {"openrouter_api_key": "SHOULD_BE_IGNORED"},
+            "topics": {"g01_pronouns_be": {"status": "mastered", "best_score": 1.0, "attempts_count": 1}},
+            "vocabulary": [{"lemma": "punctual", "pt_meaning": "pontual", "pos": "adj", "cefr": "A2", "status": "known"}],
+            "srs_cards": [],
+        }
+        res = client.post("/api/import", json=backup)
+        assert res.status_code == 200
+        body = res.get_json()
+        assert body["ok"] is True
+        assert body["summary"]["topics_imported"] == 1
+        assert client.get("/api/state").get_json()["profile"]["cefr_level"] == "B1"
+        assert client.get("/api/settings/key?provider=openrouter").get_json()["api_key"] == "sk-keep-me"

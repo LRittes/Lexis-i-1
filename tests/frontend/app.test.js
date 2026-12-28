@@ -1453,4 +1453,74 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     assert.match(bootEmpty.doc.body.textContent, /Falha ao carregar o aplicativo/);
     timers.runAll();
   });
+
+  it("imports JSON backup from settings and handles empty, invalid, cancelled, and failed imports", async () => {
+    let confirmAnswer = false;
+    let importResp = {
+      ok: true,
+      status: 200,
+      json: { ok: true, summary: { topics_imported: 2, vocabulary_imported: 10, srs_cards_imported: 3 } },
+    };
+    const { doc, fire, fetchCalls } = mountApp(
+      {
+        "GET /api/settings": () => ({ ok: true, status: 200, json: makeAppState().settings }),
+        "GET /api/settings/key": () => ({ ok: true, status: 200, json: { has_api_key: false, ai_provider: "openrouter", api_key: "" } }),
+        "POST /api/import": () => importResp,
+      },
+      { confirm: () => confirmAnswer }
+    );
+    await flushPromises();
+    doc.querySelector('[data-nav="settings"]').click();
+    const importBtn = await waitForSelector(doc, "#import-btn");
+    const fileInput = doc.getElementById("import-file-input");
+
+    let fileClickCount = 0;
+    fileInput.click = () => {
+      fileClickCount += 1;
+    };
+    importBtn.click();
+    assert.equal(fileClickCount, 1);
+
+    const setMockFiles = (files) => {
+      Object.defineProperty(fileInput, "files", { value: files, configurable: true });
+    };
+
+    // No file selected
+    setMockFiles([]);
+    fire(fileInput, "change");
+    await flushPromises();
+    assert.equal(fetchCalls.filter((c) => c.url === "/api/import").length, 0);
+
+    // Invalid JSON file
+    setMockFiles([{ text: async () => "{invalid-json" }]);
+    fire(fileInput, "change");
+    await flushPromises();
+    assert.match(doc.getElementById("toast").textContent, /Arquivo JSON inválido/);
+
+    // Cancelled by user confirmation
+    confirmAnswer = false;
+    setMockFiles([{ text: async () => JSON.stringify({ profile: { cefr_level: "B1" } }) }]);
+    fire(fileInput, "change");
+    await flushPromises();
+    assert.equal(fetchCalls.filter((c) => c.url === "/api/import").length, 0);
+
+    // Valid import succeeding
+    confirmAnswer = true;
+    setMockFiles([{ text: async () => JSON.stringify({ profile: { cefr_level: "B1" } }) }]);
+    fire(fileInput, "change");
+    await flushPromises();
+    assert.equal(fetchCalls.filter((c) => c.url === "/api/import").length, 1);
+    assert.match(doc.getElementById("toast").textContent, /Backup importado: 2 tópico/);
+
+    // API error during import
+    importResp = { ok: false, status: 400, json: { error: "Backup inválido" } };
+    const refreshedInput = doc.getElementById("import-file-input");
+    Object.defineProperty(refreshedInput, "files", {
+      value: [{ text: async () => JSON.stringify({ foo: "bar" }) }],
+      configurable: true,
+    });
+    fire(refreshedInput, "change");
+    await flushPromises();
+    assert.match(doc.getElementById("toast").textContent, /Backup inválido/);
+  });
 });

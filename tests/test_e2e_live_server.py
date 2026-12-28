@@ -421,3 +421,26 @@ class TestE2ELiveServer:
                 unmatched.append(raw)
 
         assert not unmatched, f"Frontend calls unknown API routes: {unmatched}"
+
+    def test_e2e_export_reset_import_roundtrip(self, live_app_server):
+        base_url, _app, _or_state = live_app_server
+        with httpx.Client(base_url=base_url, timeout=15.0) as http:
+            exp_res = http.get("/api/export")
+            assert exp_res.status_code == 200
+            exported = exp_res.json()
+            exported["profile"]["cefr_level"] = "B1+"
+            exported["profile"]["diagnostic_completed"] = True
+            exported["profile"]["streak_days"] = 7
+
+            reset_res = http.post("/api/reset", json={})
+            assert reset_res.status_code == 200
+            assert http.get("/api/state").json()["profile"]["diagnostic_completed"] is False
+
+            imp_res = http.post("/api/import", json=exported)
+            assert imp_res.status_code == 200
+            assert imp_res.json()["ok"] is True
+
+            restored_state = http.get("/api/state").json()
+            assert restored_state["profile"]["cefr_level"] == "B1+"
+            assert restored_state["profile"]["diagnostic_completed"] is True
+            assert restored_state["profile"]["streak_days"] == 7

@@ -262,3 +262,13 @@ class TestDynamicIPlus1RecalibrationAndReset:
         assert app.config["STORAGE"].get_all_srs_cards() == []
         punctual = client.get("/api/vocabulary?q=punctual").get_json()["items"]
         assert punctual[0]["status"] == "unknown"
+
+        # Restore exported backup and verify full state comes back while API key stays intact
+        imp = client.post("/api/import", json=exported)
+        assert imp.status_code == 200
+        assert imp.get_json()["summary"]["topics_imported"] >= 1
+        restored = client.get("/api/state").get_json()
+        assert restored["mastered_topics_count"] == 1
+        assert client.get("/api/settings/key?provider=openrouter").get_json()["api_key"] == "sk-or-v1-do-not-export"
+        punctual_after = client.get("/api/vocabulary?q=punctual").get_json()["items"]
+        assert punctual_after[0]["status"] == "known"

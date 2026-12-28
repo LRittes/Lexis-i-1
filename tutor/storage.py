@@ -873,6 +873,158 @@ class Storage:
             "srs_cards": [c.to_dict() for c in self.get_all_srs_cards()],
         }
 
+    def import_state(self, data: Any) -> Dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValueError("Arquivo de backup inválido: formato JSON esperado é um objeto.")
+
+        valid_sections = {"profile", "topics", "vocabulary", "srs_cards"}
+        if not any(k in data for k in valid_sections):
+            raise ValueError("Arquivo de backup inválido: nenhum dado de progresso encontrado.")
+
+        now = datetime.now(timezone.utc).isoformat()
+        profile_updated = False
+        topics_imported = 0
+        vocabulary_imported = 0
+        srs_cards_imported = 0
+
+        profile_vals: Optional[Tuple[str, int, Optional[int], int, Optional[str]]] = None
+        if "profile" in data:
+            prof = data["profile"]
+            if not isinstance(prof, dict):
+                raise ValueError("Campo 'profile' inválido no backup.")
+            cefr = str(prof.get("cefr_level") or "A2").strip() or "A2"
+            diag_done = 1 if prof.get("diagnostic_completed") else 0
+            diag_score_raw = prof.get("diagnostic_score")
+            diag_score = int(diag_score_raw) if diag_score_raw is not None else None
+            streak_days = max(0, int(prof.get("streak_days") or 0))
+            last_study_date = str(prof["last_study_date"]) if prof.get("last_study_date") else None
+            profile_vals = (cefr, diag_done, diag_score, streak_days, last_study_date)
+
+        topic_rows: Optional[List[Tuple[str, str, float, int, str]]] = None
+        if "topics" in data:
+            topics = data["topics"]
+            if not isinstance(topics, dict):
+                raise ValueError("Campo 'topics' inválido no backup.")
+            allowed_topic_statuses = {"locked", "unlocked", "in_progress", "mastered"}
+            topic_rows = []
+            for tid, info in topics.items():
+                if not isinstance(info, dict):
+                    raise ValueError(f"Progresso inválido para o tópico '{tid}'.")
+                status = str(info.get("status") or "").strip().lower()
+                if status not in allowed_topic_statuses:
+                    raise ValueError(f"Status inválido '{status}' para o tópico '{tid}'.")
+                topic_rows.append(
+                    (
+                        str(tid),
+                        status,
+                        float(info.get("best_score") or 0.0),
+                        max(0, int(info.get("attempts_count") or 0)),
+                        str(info.get("updated_at") or now),
+                    )
+                )
+
+        vocab_rows: Optional[List[Tuple[str, str, str, str, str, str]]] = None
+        if "vocabulary" in data:
+            vocab = data["vocabulary"]
+            if not isinstance(vocab, list):
+                raise ValueError("Campo 'vocabulary' inválido no backup.")
+            allowed_vocab_statuses = {"known", "learning", "unknown"}
+            vocab_rows = []
+            for item in vocab:
+                if not isinstance(item, dict) or not str(item.get("lemma") or "").strip():
+                    raise ValueError("Item de vocabulário inválido no backup.")
+                status = str(item.get("status") or "known").strip().lower()
+                if status not in allowed_vocab_statuses:
+                    raise ValueError(f"Status de vocabulário inválido '{status}'.")
+                vocab_rows.append(
+                    (
+                        str(item["lemma"]).strip().lower(),
+                        str(item.get("pt_meaning") or ""),
+                        str(item.get("pos") or "word"),
+                        str(item.get("cefr") or "A2"),
+                        status,
+                        str(item.get("updated_at") or now),
+                    )
+                )
+
+        srs_rows: Optional[List[Tuple[str, str, str, str, int, float, int, int, str, Optional[str], str]]] = None
+        if "srs_cards" in data:
+            cards = data["srs_cards"]
+            if not isinstance(cards, list):
+                raise ValueError("Campo 'srs_cards' inválido no backup.")
+            srs_rows = []
+            for card in cards:
+                if not isinstance(card, dict) or not str(card.get("item_key") or "").strip():
+                    raise ValueError("Cartão SRS inválido no backup.")
+                srs_rows.append(
+                    (
+                        str(card["item_key"]).strip(),
+                        str(card.get("item_type") or "vocab"),
+                        str(card.get("prompt") or ""),
+                        str(card.get("answer") or ""),
+                        max(1, int(card.get("interval_days") or 1)),
+                        float(card.get("ease_factor") or 2.5),
+                        max(0, int(card.get("repetitions") or 0)),
+                        max(0, int(card.get("lapses") or 0)),
+                        str(card.get("due_at") or now),
+                        str(card["last_reviewed_at"]) if card.get("last_reviewed_at") else None,
+                        str(card.get("context_sentence") or ""),
+                    )
+                )
+
+        with self._connect() as conn:
+            if profile_vals is not None:
+                conn.execute(
+                    """
+                    UPDATE profile
+                    SET cefr_level = ?, diagnostic_completed = ?, diagnostic_score = ?,
+                        streak_days = ?, last_study_date = ?
+                    WHERE id = 1
+                    """,
+                    profile_vals,
+                )
+                profile_updated = True
+            if topic_rows is not None:
+                conn.execute("DELETE FROM topic_progress")
+                conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO topic_progress (topic_id, status, best_score, attempts_count, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    topic_rows,
+                )
+                topics_imported = len(topic_rows)
+            if vocab_rows is not None:
+                conn.execute("DELETE FROM vocabulary")
+                conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO vocabulary (lemma, pt_meaning, pos, cefr, status, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    vocab_rows,
+                )
+                vocabulary_imported = len(vocab_rows)
+            if srs_rows is not None:
+                conn.execute("DELETE FROM srs_cards")
+                conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO srs_cards (
+                        item_key, item_type, prompt, answer, interval_days, ease_factor,
+                        repetitions, lapses, due_at, last_reviewed_at, context_sentence
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    srs_rows,
+                )
+                srs_cards_imported = len(srs_rows)
+            conn.commit()
+
+        return {
+            "profile_updated": profile_updated,
+            "topics_imported": topics_imported,
+            "vocabulary_imported": vocabulary_imported,
+            "srs_cards_imported": srs_cards_imported,
+        }
+
     def reset_learning_state(self) -> None:
         with self._connect() as conn:
             conn.executescript(

@@ -830,6 +830,17 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
     def api_export():
         return jsonify(store.export_state())
 
+    @app.post("/api/import")
+    def api_import():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Arquivo de backup inválido: envie um objeto JSON."}), 400
+        try:
+            summary = store.import_state(payload)
+        except (ValueError, TypeError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"ok": True, "summary": summary})
+
     @app.post("/api/reset")
     def api_reset():
         store.reset_learning_state()
