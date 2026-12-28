@@ -25,6 +25,20 @@ class TestUIAndInitialState:
         assert 'id="error-modal-body"' in html
         assert 'id="error-modal-copy"' in html
 
+    def test_root_versioned_static_assets_prevent_stale_cache(self, tmp_path):
+        import re
+
+        client = _client(tmp_path)
+        res = client.get("/")
+        assert res.status_code == 200
+        assert res.headers.get("Cache-Control") == "no-store"
+        html = res.get_data(as_text=True)
+        assert re.search(r"/static/styles\.css\?v=\d+", html)
+        assert re.search(r"/static/app\.js\?v=\d+", html)
+        css = client.get("/static/styles.css")
+        assert css.status_code == 200
+        assert "animation: spin 3s linear infinite;" in css.get_data(as_text=True)
+
     def test_initial_state_requires_diagnostic(self, tmp_path):
         client = _client(tmp_path)
         res = client.get("/api/state")

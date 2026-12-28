@@ -172,6 +172,7 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
     resolved_db = Path(db_path) if db_path is not None else root_dir / "data" / "lexis.db"
     store = Storage(resolved_db)
     app.config["STORAGE"] = store
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 
     # Ensure initial vocabulary is seeded once
     if store.get_vocab_counts()["total"] == 0:
@@ -179,7 +180,13 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
 
     @app.get("/")
     def index():
-        return render_template("index.html")
+        css_version = int((root_dir / "static" / "styles.css").stat().st_mtime)
+        js_version = int((root_dir / "static" / "app.js").stat().st_mtime)
+        resp = app.make_response(
+            render_template("index.html", css_version=css_version, js_version=js_version)
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.get("/api/state")
     def api_state():
