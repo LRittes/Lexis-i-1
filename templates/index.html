@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lexis i+1</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="site-header" id="site-header">
+    <div class="header-inner">
+      <a href="#today" class="brand-wordmark" data-nav="today">Lexis i+1</a>
+      <nav class="main-nav" aria-label="Navegação principal">
+        <a href="#today" class="nav-link is-active" data-nav="today">Hoje</a>
+        <a href="#curriculum" class="nav-link" data-nav="curriculum">Trilha</a>
+        <a href="#vocabulary" class="nav-link" data-nav="vocabulary">Léxico i+1</a>
+        <a href="#settings" class="nav-link" data-nav="settings">Configurações</a>
+      </nav>
+      <div class="header-meta" id="header-meta" aria-live="polite">
+        <span id="meta-level">A2</span>
+        <span class="meta-sep" aria-hidden="true">/</span>
+        <span id="meta-known" class="tabular">0 palavras</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace" id="app-root">
+    <section class="panel loading-state" id="loading-view">
+      <h1>Carregando plano de estudo</h1>
+      <p class="muted">Sincronizando seu léxico e progresso local.</p>
+    </section>
+  </main>
+
+  <div class="word-popover" id="word-popover" role="dialog" aria-label="Detalhes da palavra" hidden>
+    <div class="popover-head">
+      <strong class="popover-lemma" id="pop-lemma"></strong>
+      <button type="button" class="popover-close" id="pop-close" aria-label="Fechar">×</button>
+    </div>
+    <p class="popover-meaning" id="pop-meaning"></p>
+    <p class="popover-status muted" id="pop-status"></p>
+    <div class="popover-actions">
+      <button type="button" class="btn-primary btn-compact" id="pop-toggle-btn">Marcar como conhecida</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
