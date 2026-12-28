@@ -11,8 +11,9 @@ from tutor.tokenizer import analyze_sentence
 
 DEFAULT_OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_OPENROUTER_MODEL = "google/gemini-2.0-flash-001"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_GEMINI_URL = (
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+    f"https://generativelanguage.googleapis.com/v1beta/models/{DEFAULT_GEMINI_MODEL}:generateContent"
 )
 
 _FENCE_PATTERN = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
@@ -49,15 +50,29 @@ class AIClient:
         self.api_key = (api_key or "").strip() or None
         normalized_provider = (provider or "openrouter").strip().lower()
         self.provider = normalized_provider if normalized_provider in {"openrouter", "gemini"} else "openrouter"
-        self.model = (model or DEFAULT_OPENROUTER_MODEL).strip() or DEFAULT_OPENROUTER_MODEL
-        if endpoint:
-            self.endpoint = endpoint
-        elif self.provider == "gemini":
-            self.endpoint = DEFAULT_GEMINI_URL
+        raw_model = (model or "").strip()
+        if self.provider == "gemini":
+            # Never reuse an OpenRouter "vendor/model" identifier against the direct Gemini API
+            if not raw_model or "/" in raw_model:
+                self.model = DEFAULT_GEMINI_MODEL
+            else:
+                self.model = raw_model
+            self.endpoint = (
+                endpoint
+                or f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
+            )
         else:
-            self.endpoint = DEFAULT_OPENROUTER_URL
+            self.model = raw_model or DEFAULT_OPENROUTER_MODEL
+            self.endpoint = endpoint or DEFAULT_OPENROUTER_URL
         self.timeout = timeout
         self.transport = transport
+        self.last_status_code: Optional[int] = None
+        self.last_failed: bool = False
+        self.last_error_reason: str = ""
+        self.last_used_provider: str = self.provider
+        self.last_used_model: str = self.model
+        self.used_failover: bool = False
+        self.failover_reason: str = ""
 
     @property
     def is_configured(self) -> bool:
@@ -160,7 +175,12 @@ class AIClient:
         }
 
     def _call_json(self, prompt: str, timeout: Optional[float] = None) -> Optional[Dict]:
+        self.last_status_code = None
+        self.last_failed = False
+        self.last_error_reason = ""
         if not self.api_key:
+            self.last_failed = True
+            self.last_error_reason = "missing_key"
             return None
         try:
             with httpx.Client(timeout=timeout or self.timeout, transport=self.transport) as client:
@@ -179,10 +199,15 @@ class AIClient:
                             "response_format": {"type": "json_object"},
                         },
                     )
+                    self.last_status_code = resp.status_code
                     resp.raise_for_status()
                     data = resp.json()
                     content = data["choices"][0]["message"]["content"]
-                    return _parse_json_text(content)
+                    parsed = _parse_json_text(content)
+                    if parsed is None:
+                        self.last_failed = True
+                        self.last_error_reason = "invalid_json"
+                    return parsed
 
                 resp = client.post(
                     self.endpoint,
@@ -192,11 +217,23 @@ class AIClient:
                         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
                     },
                 )
+                self.last_status_code = resp.status_code
                 resp.raise_for_status()
                 data = resp.json()
                 text = data["candidates"][0]["content"]["parts"][0]["text"]
-                return _parse_json_text(text)
+                parsed = _parse_json_text(text)
+                if parsed is None:
+                    self.last_failed = True
+                    self.last_error_reason = "invalid_json"
+                return parsed
+        except httpx.HTTPStatusError as exc:
+            self.last_status_code = exc.response.status_code
+            self.last_failed = True
+            self.last_error_reason = f"HTTP {exc.response.status_code}"
+            return None
         except Exception:
+            self.last_failed = True
+            self.last_error_reason = "network_error"
             return None
 
     def generate_extra_i1(
@@ -358,6 +395,152 @@ class AIClient:
             "b2_rewrite": str(parsed.get("b2_rewrite") or question.get("full_sentence") or ""),
             "error_tag": str(parsed.get("error_tag") or (question.get("grammar_tags") or ["general"])[0]),
         }
+
+
+class FailoverAIClient:
+    """Wraps a primary and optional secondary AIClient with automatic failover on errors/limits."""
+
+    def __init__(self, primary: AIClient, secondary: Optional[AIClient] = None):
+        self.primary = primary
+        self.secondary = secondary if (secondary and secondary.is_configured) else None
+        self.provider = primary.provider
+        self.model = primary.model
+        self.last_used_provider = primary.provider
+        self.last_used_model = primary.model
+        self.used_failover = False
+        self.failover_reason = ""
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.primary.is_configured or (self.secondary and self.secondary.is_configured))
+
+    def _reset_tracking(self) -> None:
+        self.last_used_provider = self.primary.provider
+        self.last_used_model = self.primary.model
+        self.used_failover = False
+        self.failover_reason = ""
+
+    def _should_failover_extra(self, res: Dict) -> bool:
+        return (
+            self.secondary is not None
+            and res.get("source") == "local_fallback"
+            and self.primary.last_failed
+        )
+
+    def generate_extra_i1(
+        self,
+        topic_title: str,
+        known_words: Set[str],
+        target_word: str,
+        fallback_sentence: str,
+        fallback_pt: str = "",
+        translations: Optional[Dict[str, str]] = None,
+    ) -> Dict:
+        self._reset_tracking()
+        primary_res = self.primary.generate_extra_i1(
+            topic_title=topic_title,
+            known_words=known_words,
+            target_word=target_word,
+            fallback_sentence=fallback_sentence,
+            fallback_pt=fallback_pt,
+            translations=translations,
+        )
+        if not self._should_failover_extra(primary_res):
+            primary_res["failover_used"] = False
+            return primary_res
+
+        reason = self.primary.last_error_reason or "unavailable"
+        sec_res = self.secondary.generate_extra_i1(
+            topic_title=topic_title,
+            known_words=known_words,
+            target_word=target_word,
+            fallback_sentence=fallback_sentence,
+            fallback_pt=fallback_pt,
+            translations=translations,
+        )
+        self.used_failover = True
+        self.failover_reason = f"{self.primary.provider}: {reason}"
+        if sec_res.get("source") == self.secondary.provider:
+            self.last_used_provider = self.secondary.provider
+            self.last_used_model = self.secondary.model
+        sec_res["failover_used"] = sec_res.get("source") == self.secondary.provider
+        sec_res["failover_reason"] = self.failover_reason
+        return sec_res
+
+    def evaluate_writing(self, prompt: str, user_text: str, cefr_level: str) -> Optional[Dict[str, str]]:
+        self._reset_tracking()
+        res = self.primary.evaluate_writing(prompt, user_text, cefr_level)
+        if res is not None or self.secondary is None:
+            return res
+        reason = self.primary.last_error_reason or "unavailable"
+        sec_res = self.secondary.evaluate_writing(prompt, user_text, cefr_level)
+        if sec_res is not None:
+            self.used_failover = True
+            self.failover_reason = f"{self.primary.provider}: {reason}"
+            self.last_used_provider = self.secondary.provider
+            self.last_used_model = self.secondary.model
+        return sec_res
+
+    def generate_practice_questions(
+        self,
+        count: int,
+        topic_summaries: list,
+        known_words: Set[str],
+        target_words: list,
+        recycled_tags: list,
+        error_tags: list,
+        required_types: list,
+        avoid_words: Optional[list] = None,
+    ) -> Optional[list]:
+        self._reset_tracking()
+        res = self.primary.generate_practice_questions(
+            count=count,
+            topic_summaries=topic_summaries,
+            known_words=known_words,
+            target_words=target_words,
+            recycled_tags=recycled_tags,
+            error_tags=error_tags,
+            required_types=required_types,
+            avoid_words=avoid_words,
+        )
+        if res is not None or self.secondary is None:
+            return res
+        reason = self.primary.last_error_reason or "unavailable"
+        sec_res = self.secondary.generate_practice_questions(
+            count=count,
+            topic_summaries=topic_summaries,
+            known_words=known_words,
+            target_words=target_words,
+            recycled_tags=recycled_tags,
+            error_tags=error_tags,
+            required_types=required_types,
+            avoid_words=avoid_words,
+        )
+        if sec_res is not None:
+            self.used_failover = True
+            self.failover_reason = f"{self.primary.provider}: {reason}"
+            self.last_used_provider = self.secondary.provider
+            self.last_used_model = self.secondary.model
+        return sec_res
+
+    def grade_practice_answer(
+        self,
+        question: Dict,
+        user_answer: str,
+        cefr_level: str,
+    ) -> Optional[Dict]:
+        self._reset_tracking()
+        res = self.primary.grade_practice_answer(question, user_answer, cefr_level)
+        if res is not None or self.secondary is None:
+            return res
+        reason = self.primary.last_error_reason or "unavailable"
+        sec_res = self.secondary.grade_practice_answer(question, user_answer, cefr_level)
+        if sec_res is not None:
+            self.used_failover = True
+            self.failover_reason = f"{self.primary.provider}: {reason}"
+            self.last_used_provider = self.secondary.provider
+            self.last_used_model = self.secondary.model
+        return sec_res
 
 
 class GeminiClient(AIClient):

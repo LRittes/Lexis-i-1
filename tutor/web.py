@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Set, Union
 
 from flask import Flask, jsonify, render_template, request
 
-from tutor.ai_client import AIClient
+from tutor.ai_client import AIClient, DEFAULT_GEMINI_MODEL, DEFAULT_OPENROUTER_MODEL, FailoverAIClient
 from tutor.ai_practice import (
     build_practice_scope,
     generate_practice_batch,
@@ -119,18 +119,45 @@ def _build_translations(store: Storage) -> Dict[str, str]:
     return merged
 
 
-def _build_ai_client(store: Storage, app: Optional[Flask] = None) -> AIClient:
-    cfg = store.get_settings_internal()
+def _instantiate_provider_client(provider: str, api_key: str, model: str, app: Optional[Flask] = None) -> AIClient:
+    cfg = {
+        "api_key": api_key,
+        "ai_provider": provider,
+        "ai_model": model,
+        "ai_enabled": True,
+    }
     factory = app.config.get("AI_CLIENT_FACTORY") if app is not None else None
-    if cfg["ai_enabled"] and cfg["api_key"]:
-        if callable(factory):
-            return factory(cfg)
-        return AIClient(
-            api_key=cfg["api_key"],
-            provider=cfg["ai_provider"],
-            model=cfg["ai_model"],
+    if callable(factory):
+        return factory(cfg)
+    return AIClient(api_key=api_key, provider=provider, model=model)
+
+
+def _build_ai_client(store: Storage, app: Optional[Flask] = None):
+    cfg = store.get_settings_internal()
+    primary = cfg["primary_provider"]
+    secondary = cfg["secondary_provider"]
+
+    def _creds(prov: str):
+        if prov == "gemini":
+            return cfg["gemini_direct_api_key"], cfg["gemini_model"]
+        return cfg["openrouter_api_key"], cfg["openrouter_model"]
+
+    p_key, p_model = _creds(primary)
+    s_key, s_model = _creds(secondary) if secondary in {"openrouter", "gemini"} else (None, None)
+
+    if not cfg["ai_enabled"]:
+        return AIClient(api_key=None, provider=primary, model=p_model)
+
+    if p_key and s_key and secondary != primary:
+        return FailoverAIClient(
+            _instantiate_provider_client(primary, p_key, p_model, app),
+            _instantiate_provider_client(secondary, s_key, s_model, app),
         )
-    return AIClient(api_key=None, provider=cfg["ai_provider"], model=cfg["ai_model"])
+    if p_key:
+        return _instantiate_provider_client(primary, p_key, p_model, app)
+    if s_key:
+        return _instantiate_provider_client(secondary, s_key, s_model, app)
+    return AIClient(api_key=None, provider=primary, model=p_model)
 
 
 def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
@@ -695,6 +722,29 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
     def api_get_settings():
         return jsonify(store.get_settings_public())
 
+    @app.get("/api/settings/key")
+    def api_get_settings_key():
+        raw = store.get_settings_internal()
+        requested_provider = (request.args.get("provider") or "").strip().lower()
+        if requested_provider == "openrouter":
+            prov = "openrouter"
+            key = raw["openrouter_api_key"] or ""
+        elif requested_provider == "gemini":
+            prov = "gemini"
+            key = raw["gemini_direct_api_key"] or ""
+        else:
+            prov = raw["primary_provider"]
+            key = raw["api_key"] or ""
+        resp = jsonify(
+            {
+                "has_api_key": bool(key),
+                "ai_provider": prov,
+                "api_key": key,
+            }
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
     @app.post("/api/settings")
     def api_set_settings():
         body = request.get_json(silent=True) or {}
@@ -706,6 +756,13 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
                 ai_model=body.get("ai_model"),
                 ai_enabled=body.get("ai_enabled"),
                 clear_api_key=bool(body.get("clear_api_key")),
+                openrouter_api_key=body.get("openrouter_api_key"),
+                openrouter_model=body.get("openrouter_model"),
+                gemini_direct_api_key=body.get("gemini_direct_api_key"),
+                gemini_model=body.get("gemini_model"),
+                primary_provider=body.get("primary_provider"),
+                secondary_provider=body.get("secondary_provider"),
+                clear_provider=body.get("clear_provider"),
             )
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
@@ -716,31 +773,34 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
         body = request.get_json(silent=True) or {}
         saved = store.get_settings_internal()
 
-        provider = str(body.get("ai_provider") or saved["ai_provider"] or "openrouter").strip().lower()
+        provider = str(body.get("ai_provider") or saved["primary_provider"] or "openrouter").strip().lower()
         if provider not in {"openrouter", "gemini"}:
             return jsonify({"valid": False, "message": f"Provedor não suportado: {provider}."}), 400
 
-        model = str(body.get("ai_model") or saved["ai_model"] or "google/gemini-2.0-flash-001").strip()
+        saved_key_for_prov = saved["gemini_direct_api_key"] if provider == "gemini" else saved["openrouter_api_key"]
+        saved_model_for_prov = saved["gemini_model"] if provider == "gemini" else saved["openrouter_model"]
+        default_model = DEFAULT_GEMINI_MODEL if provider == "gemini" else DEFAULT_OPENROUTER_MODEL
+
+        raw_model = str(body.get("ai_model") or "").strip()
+        model = raw_model or saved_model_for_prov or default_model
+        if provider == "gemini" and "/" in model:
+            model = DEFAULT_GEMINI_MODEL
+
         raw_key = body.get("api_key")
         if raw_key is None or not str(raw_key).strip():
             raw_key = body.get("gemini_api_key")
-        candidate_key = str(raw_key).strip() if (raw_key is not None and str(raw_key).strip()) else (saved["api_key"] or "")
+        if raw_key is not None and str(raw_key).strip():
+            candidate_key = str(raw_key).strip()
+        elif saved_key_for_prov:
+            candidate_key = saved_key_for_prov
+        else:
+            candidate_key = ""
 
         if not candidate_key:
-            return jsonify({"valid": False, "message": "Informe uma chave de API para testar."}), 400
+            label = "OpenRouter" if provider == "openrouter" else "Gemini"
+            return jsonify({"valid": False, "message": f"Informe uma chave de API para {label} para testar."}), 400
 
-        cfg = {
-            "api_key": candidate_key,
-            "ai_provider": provider,
-            "ai_model": model,
-            "ai_enabled": True,
-        }
-        factory = app.config.get("AI_CLIENT_FACTORY")
-        client = factory(cfg) if callable(factory) else AIClient(
-            api_key=candidate_key,
-            provider=provider,
-            model=model,
-        )
+        client = _instantiate_provider_client(provider, candidate_key, model, app)
         return jsonify(client.test_connection())
 
     @app.get("/api/export")

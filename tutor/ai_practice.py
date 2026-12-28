@@ -197,8 +197,10 @@ def generate_practice_batch(
         "generated_valid": len(accepted),
         "rejected_initial": rejected_count,
         "retries_used": retries_used,
-        "provider": client.provider,
-        "model": client.model,
+        "provider": getattr(client, "last_used_provider", client.provider),
+        "model": getattr(client, "last_used_model", client.model),
+        "failover_used": bool(getattr(client, "used_failover", False)),
+        "failover_reason": str(getattr(client, "failover_reason", "")),
     }
     return accepted, meta
 
@@ -245,7 +247,9 @@ def grade_ai_practice_answer(
                 "correct_answer": ai_res["corrected_answer"],
                 "b2_rewrite": ai_res["b2_rewrite"],
                 "error_tag": ai_res["error_tag"],
-                "source": client.provider,
+                "source": getattr(client, "last_used_provider", client.provider),
+                "failover_used": bool(getattr(client, "used_failover", False)),
+                "failover_reason": str(getattr(client, "failover_reason", "")),
             }
 
     # Safe deterministic fallback

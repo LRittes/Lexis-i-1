@@ -345,3 +345,98 @@ class TestSettingsAndExport:
         assert saved_check.status_code == 200
         assert saved_check.get_json()["valid"] is True
         assert captured["cfg"]["api_key"] == "sk-or-v1-saved"
+
+    def test_settings_test_isolates_provider_key_and_model_between_tabs(self, tmp_path):
+        import httpx
+        from tutor.ai_client import AIClient, DEFAULT_GEMINI_MODEL
+
+        app = create_app(db_path=tmp_path / "isolation.db")
+        app.config["TESTING"] = True
+        captured = {}
+
+        def factory(cfg):
+            captured["cfg"] = cfg
+            return AIClient(
+                api_key=cfg["api_key"],
+                provider=cfg["ai_provider"],
+                model=cfg["ai_model"],
+                transport=httpx.MockTransport(
+                    lambda req: httpx.Response(
+                        200,
+                        json={"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+                        if cfg["ai_provider"] == "gemini"
+                        else {"choices": [{"message": {"content": "ok"}}]},
+                    )
+                ),
+            )
+
+        app.config["AI_CLIENT_FACTORY"] = factory
+        client = app.test_client()
+
+        # 1. Save OpenRouter with a custom model 'vendor/yyy'
+        client.post(
+            "/api/settings",
+            json={
+                "ai_provider": "openrouter",
+                "ai_model": "vendor/yyy",
+                "api_key": "sk-or-v1-saved",
+                "ai_enabled": True,
+            },
+        )
+
+        # 2. Testing Gemini WITHOUT sending a Gemini key MUST NOT reuse OpenRouter key/model
+        no_gem_key = client.post("/api/settings/test", json={"ai_provider": "gemini"})
+        assert no_gem_key.status_code == 400
+        assert no_gem_key.get_json()["valid"] is False
+        assert "gemini" in no_gem_key.get_json()["message"].lower()
+
+        # 3. Testing Gemini WITH a Gemini key MUST use default Gemini model, never 'vendor/yyy'
+        gem_check = client.post(
+            "/api/settings/test",
+            json={"ai_provider": "gemini", "api_key": "AIza-direct-test"},
+        )
+        assert gem_check.status_code == 200
+        body = gem_check.get_json()
+        assert body["valid"] is True
+        assert body["provider"] == "gemini"
+        assert body["model"] == DEFAULT_GEMINI_MODEL
+        assert "yyy" not in json.dumps(body)
+        assert captured["cfg"]["ai_model"] == DEFAULT_GEMINI_MODEL
+        assert captured["cfg"]["api_key"] == "AIza-direct-test"
+
+    def test_settings_key_endpoint_returns_active_key_with_no_store_while_public_stays_masked(self, tmp_path):
+        client = _client(tmp_path)
+
+        # Initially empty
+        empty = client.get("/api/settings/key")
+        assert empty.status_code == 200
+        assert empty.headers.get("Cache-Control") == "no-store"
+        assert empty.get_json() == {
+            "has_api_key": False,
+            "ai_provider": "openrouter",
+            "api_key": "",
+        }
+
+        # After saving a key, /api/settings/key returns it for the eye toggle,
+        # while /api/settings and /api/export remain strictly masked
+        secret = "sk-or-v1-visible-toggle-test"
+        client.post(
+            "/api/settings",
+            json={"ai_provider": "openrouter", "api_key": secret, "ai_enabled": True},
+        )
+        raw_res = client.get("/api/settings/key")
+        assert raw_res.status_code == 200
+        assert raw_res.headers.get("Cache-Control") == "no-store"
+        assert raw_res.get_json() == {
+            "has_api_key": True,
+            "ai_provider": "openrouter",
+            "api_key": secret,
+        }
+        assert secret not in json.dumps(client.get("/api/settings").get_json())
+        assert secret not in json.dumps(client.get("/api/export").get_json())
+
+        # After clearing, /api/settings/key returns empty again
+        client.post("/api/settings", json={"clear_api_key": True, "ai_enabled": False})
+        cleared = client.get("/api/settings/key").get_json()
+        assert cleared["has_api_key"] is False
+        assert cleared["api_key"] == ""

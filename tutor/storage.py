@@ -43,6 +43,12 @@ class Storage:
                     ai_provider TEXT NOT NULL DEFAULT 'openrouter',
                     ai_model TEXT NOT NULL DEFAULT 'google/gemini-2.0-flash-001',
                     api_key TEXT,
+                    openrouter_api_key TEXT,
+                    openrouter_model TEXT NOT NULL DEFAULT 'google/gemini-2.0-flash-001',
+                    gemini_direct_api_key TEXT,
+                    gemini_model TEXT NOT NULL DEFAULT 'gemini-2.5-flash',
+                    primary_provider TEXT NOT NULL DEFAULT 'openrouter',
+                    secondary_provider TEXT NOT NULL DEFAULT 'gemini',
                     ai_enabled INTEGER NOT NULL DEFAULT 0
                 );
 
@@ -119,7 +125,7 @@ class Storage:
             conn.execute(
                 "INSERT OR IGNORE INTO profile (id, cefr_level, diagnostic_completed, streak_days) VALUES (1, 'A2', 0, 0)"
             )
-            # Idempotent migration for legacy databases lacking OpenRouter columns
+            # Idempotent migration for legacy databases lacking OpenRouter or dual-key columns
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(settings)").fetchall()}
             if "ai_provider" not in cols:
                 conn.execute("ALTER TABLE settings ADD COLUMN ai_provider TEXT NOT NULL DEFAULT 'openrouter'")
@@ -130,9 +136,51 @@ class Storage:
             if "api_key" not in cols:
                 conn.execute("ALTER TABLE settings ADD COLUMN api_key TEXT")
                 conn.execute("UPDATE settings SET api_key = gemini_api_key WHERE api_key IS NULL AND gemini_api_key IS NOT NULL")
+            if "openrouter_api_key" not in cols:
+                conn.execute("ALTER TABLE settings ADD COLUMN openrouter_api_key TEXT")
+            if "openrouter_model" not in cols:
+                conn.execute(
+                    "ALTER TABLE settings ADD COLUMN openrouter_model TEXT NOT NULL DEFAULT 'google/gemini-2.0-flash-001'"
+                )
+            if "gemini_direct_api_key" not in cols:
+                conn.execute("ALTER TABLE settings ADD COLUMN gemini_direct_api_key TEXT")
+            if "gemini_model" not in cols:
+                conn.execute(
+                    "ALTER TABLE settings ADD COLUMN gemini_model TEXT NOT NULL DEFAULT 'gemini-2.5-flash'"
+                )
+            if "primary_provider" not in cols:
+                conn.execute("ALTER TABLE settings ADD COLUMN primary_provider TEXT NOT NULL DEFAULT 'openrouter'")
+            if "secondary_provider" not in cols:
+                conn.execute("ALTER TABLE settings ADD COLUMN secondary_provider TEXT NOT NULL DEFAULT 'gemini'")
+
             conn.execute(
-                "INSERT OR IGNORE INTO settings (id, gemini_api_key, ai_provider, ai_model, api_key, ai_enabled) VALUES (1, NULL, 'openrouter', 'google/gemini-2.0-flash-001', NULL, 0)"
+                """
+                INSERT OR IGNORE INTO settings (
+                    id, gemini_api_key, ai_provider, ai_model, api_key,
+                    openrouter_api_key, openrouter_model, gemini_direct_api_key, gemini_model,
+                    primary_provider, secondary_provider, ai_enabled
+                ) VALUES (1, NULL, 'openrouter', 'google/gemini-2.0-flash-001', NULL, NULL, 'google/gemini-2.0-flash-001', NULL, 'gemini-2.5-flash', 'openrouter', 'gemini', 0)
+                """
             )
+            # Migrate any legacy single key/model into its corresponding provider slot
+            row = conn.execute(
+                "SELECT ai_provider, ai_model, api_key, gemini_api_key, openrouter_api_key, gemini_direct_api_key FROM settings WHERE id = 1"
+            ).fetchone()
+            legacy_key = row["api_key"] or row["gemini_api_key"]
+            legacy_prov = (row["ai_provider"] or "openrouter").strip().lower()
+            if legacy_key and not row["openrouter_api_key"] and not row["gemini_direct_api_key"]:
+                if legacy_prov == "gemini":
+                    conn.execute(
+                        "UPDATE settings SET gemini_direct_api_key = ?, primary_provider = 'gemini', secondary_provider = 'openrouter' WHERE id = 1",
+                        (legacy_key,),
+                    )
+                    if row["ai_model"] and "/" not in row["ai_model"]:
+                        conn.execute("UPDATE settings SET gemini_model = ? WHERE id = 1", (row["ai_model"],))
+                else:
+                    conn.execute(
+                        "UPDATE settings SET openrouter_api_key = ?, openrouter_model = ?, primary_provider = 'openrouter', secondary_provider = 'gemini' WHERE id = 1",
+                        (legacy_key, row["ai_model"] or "google/gemini-2.0-flash-001"),
+                    )
             conn.commit()
 
     # ---------- Profile ----------
@@ -192,32 +240,79 @@ class Storage:
         return self.get_profile()
 
     # ---------- Settings ----------
+    @staticmethod
+    def _mask_key(key: Optional[str]) -> str:
+        val = key or ""
+        if not val:
+            return ""
+        return val[:4] + "..." if len(val) > 4 else "****"
+
     def get_settings_internal(self) -> Dict[str, Any]:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT gemini_api_key, api_key, ai_provider, ai_model, ai_enabled FROM settings WHERE id = 1"
+                """
+                SELECT gemini_api_key, api_key, ai_provider, ai_model,
+                       openrouter_api_key, openrouter_model,
+                       gemini_direct_api_key, gemini_model,
+                       primary_provider, secondary_provider, ai_enabled
+                FROM settings WHERE id = 1
+                """
             ).fetchone()
-        effective_key = row["api_key"] or row["gemini_api_key"]
+
+        primary = (row["primary_provider"] or row["ai_provider"] or "openrouter").strip().lower()
+        if primary not in {"openrouter", "gemini"}:
+            primary = "openrouter"
+        secondary = (row["secondary_provider"] or "none").strip().lower()
+        if secondary not in {"openrouter", "gemini", "none"} or secondary == primary:
+            secondary = "none"
+
+        or_key = row["openrouter_api_key"]
+        or_model = row["openrouter_model"] or "google/gemini-2.0-flash-001"
+        gem_key = row["gemini_direct_api_key"]
+        gem_model = row["gemini_model"] or "gemini-2.5-flash"
+
+        effective_key = gem_key if primary == "gemini" else or_key
+        effective_model = gem_model if primary == "gemini" else or_model
+
         return {
             "api_key": effective_key,
             "gemini_api_key": effective_key,
-            "ai_provider": row["ai_provider"] or "openrouter",
-            "ai_model": row["ai_model"] or "google/gemini-2.0-flash-001",
+            "ai_provider": primary,
+            "ai_model": effective_model,
+            "primary_provider": primary,
+            "secondary_provider": secondary,
+            "openrouter_api_key": or_key,
+            "openrouter_model": or_model,
+            "gemini_direct_api_key": gem_key,
+            "gemini_model": gem_model,
             "ai_enabled": bool(row["ai_enabled"]),
         }
 
     def get_settings_public(self) -> Dict[str, Any]:
         raw = self.get_settings_internal()
         key = raw["api_key"] or ""
-        masked = ""
-        if key:
-            masked = key[:4] + "..." if len(key) > 4 else "****"
+        or_key = raw["openrouter_api_key"] or ""
+        gem_key = raw["gemini_direct_api_key"] or ""
         return {
-            "ai_provider": raw["ai_provider"],
+            "ai_provider": raw["primary_provider"],
             "ai_model": raw["ai_model"],
-            "has_api_key": bool(key),
-            "key_preview": masked,
+            "primary_provider": raw["primary_provider"],
+            "secondary_provider": raw["secondary_provider"],
+            "has_api_key": bool(key or or_key or gem_key),
+            "key_preview": self._mask_key(key),
             "ai_enabled": raw["ai_enabled"],
+            "providers": {
+                "openrouter": {
+                    "has_api_key": bool(or_key),
+                    "key_preview": self._mask_key(or_key),
+                    "model": raw["openrouter_model"],
+                },
+                "gemini": {
+                    "has_api_key": bool(gem_key),
+                    "key_preview": self._mask_key(gem_key),
+                    "model": raw["gemini_model"],
+                },
+            },
         }
 
     def set_settings(
@@ -228,26 +323,108 @@ class Storage:
         ai_model: Optional[str] = None,
         ai_enabled: Optional[bool] = None,
         clear_api_key: bool = False,
+        openrouter_api_key: Optional[str] = None,
+        openrouter_model: Optional[str] = None,
+        gemini_direct_api_key: Optional[str] = None,
+        gemini_model: Optional[str] = None,
+        primary_provider: Optional[str] = None,
+        secondary_provider: Optional[str] = None,
+        clear_provider: Optional[str] = None,
     ) -> Dict[str, Any]:
-        new_key = api_key if (api_key is not None and api_key.strip()) else gemini_api_key
+        current = self.get_settings_internal()
+        target_prov = current["primary_provider"]
+        if ai_provider is not None:
+            cand = ai_provider.strip().lower()
+            if cand not in {"openrouter", "gemini"}:
+                raise ValueError(f"Unsupported AI provider: {ai_provider}")
+            target_prov = cand
+
+        new_primary = current["primary_provider"]
+        if primary_provider is not None:
+            cand_p = primary_provider.strip().lower()
+            if cand_p not in {"openrouter", "gemini"}:
+                raise ValueError(f"Unsupported primary provider: {primary_provider}")
+            new_primary = cand_p
+        elif ai_provider is not None:
+            new_primary = target_prov
+
+        new_secondary = current["secondary_provider"]
+        if secondary_provider is not None:
+            cand_s = secondary_provider.strip().lower()
+            if cand_s not in {"openrouter", "gemini", "none"}:
+                raise ValueError(f"Unsupported secondary provider: {secondary_provider}")
+            new_secondary = cand_s
+        if new_secondary == new_primary:
+            new_secondary = "none"
+
+        or_key = current["openrouter_api_key"]
+        gem_key = current["gemini_direct_api_key"]
+        or_model = current["openrouter_model"]
+        gem_model = current["gemini_model"]
+
+        # Explicit per-provider updates
+        if openrouter_api_key is not None and openrouter_api_key.strip():
+            or_key = openrouter_api_key.strip()
+        if openrouter_model is not None and openrouter_model.strip():
+            or_model = openrouter_model.strip()
+        if gemini_direct_api_key is not None and gemini_direct_api_key.strip():
+            gem_key = gemini_direct_api_key.strip()
+        if gemini_model is not None and gemini_model.strip():
+            gem_model = gemini_model.strip()
+
+        # Legacy single-field updates route to target_prov without clobbering the other slot
+        legacy_key = api_key if (api_key is not None and api_key.strip()) else gemini_api_key
+        if clear_api_key:
+            cp = (clear_provider or "").strip().lower()
+            if cp == "openrouter":
+                or_key = None
+            elif cp == "gemini":
+                gem_key = None
+            else:
+                or_key = None
+                gem_key = None
+        elif legacy_key is not None and legacy_key.strip():
+            if target_prov == "gemini":
+                gem_key = legacy_key.strip()
+            else:
+                or_key = legacy_key.strip()
+
+        if ai_model is not None and ai_model.strip():
+            if target_prov == "gemini":
+                if "/" not in ai_model.strip():
+                    gem_model = ai_model.strip()
+            else:
+                or_model = ai_model.strip()
+
+        effective_key = gem_key if new_primary == "gemini" else or_key
+        effective_model = gem_model if new_primary == "gemini" else or_model
+        new_enabled = current["ai_enabled"] if ai_enabled is None else bool(ai_enabled)
+
         with self._connect() as conn:
-            if clear_api_key:
-                conn.execute("UPDATE settings SET api_key = NULL, gemini_api_key = NULL WHERE id = 1")
-            elif new_key is not None and new_key.strip():
-                cleaned = new_key.strip()
-                conn.execute(
-                    "UPDATE settings SET api_key = ?, gemini_api_key = ? WHERE id = 1",
-                    (cleaned, cleaned),
-                )
-            if ai_provider is not None:
-                prov = ai_provider.strip().lower()
-                if prov not in {"openrouter", "gemini"}:
-                    raise ValueError(f"Unsupported AI provider: {ai_provider}")
-                conn.execute("UPDATE settings SET ai_provider = ? WHERE id = 1", (prov,))
-            if ai_model is not None and ai_model.strip():
-                conn.execute("UPDATE settings SET ai_model = ? WHERE id = 1", (ai_model.strip(),))
-            if ai_enabled is not None:
-                conn.execute("UPDATE settings SET ai_enabled = ? WHERE id = 1", (1 if ai_enabled else 0,))
+            conn.execute(
+                """
+                UPDATE settings
+                SET ai_provider = ?, ai_model = ?, api_key = ?, gemini_api_key = ?,
+                    openrouter_api_key = ?, openrouter_model = ?,
+                    gemini_direct_api_key = ?, gemini_model = ?,
+                    primary_provider = ?, secondary_provider = ?,
+                    ai_enabled = ?
+                WHERE id = 1
+                """,
+                (
+                    new_primary,
+                    effective_model,
+                    effective_key,
+                    effective_key,
+                    or_key,
+                    or_model,
+                    gem_key,
+                    gem_model,
+                    new_primary,
+                    new_secondary,
+                    1 if new_enabled else 0,
+                ),
+            )
             conn.commit()
         return self.get_settings_public()
 

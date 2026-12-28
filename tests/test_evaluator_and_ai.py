@@ -368,3 +368,34 @@ class TestAIClientTestConnection:
         assert bad["status_code"] == 403
         assert "AIzaBadKey" not in json.dumps(bad)
 
+    def test_gemini_ignores_openrouter_vendor_model_and_builds_dynamic_endpoint(self):
+        from tutor.ai_client import AIClient, DEFAULT_GEMINI_MODEL
+
+        captured_urls = []
+
+        def handler(request):
+            captured_urls.append(str(request.url))
+            return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+
+        c_default = AIClient(
+            api_key="AIzaDirect",
+            provider="gemini",
+            model="google/gemini-2.0-flash-001",
+            transport=httpx.MockTransport(handler),
+        )
+        res1 = c_default.test_connection()
+        assert res1["valid"] is True
+        assert res1["model"] == DEFAULT_GEMINI_MODEL
+        assert f"/models/{DEFAULT_GEMINI_MODEL}:generateContent" in captured_urls[0]
+
+        c_custom = AIClient(
+            api_key="AIzaDirect",
+            provider="gemini",
+            model="gemini-2.5-flash-lite",
+            transport=httpx.MockTransport(handler),
+        )
+        res2 = c_custom.test_connection()
+        assert res2["valid"] is True
+        assert res2["model"] == "gemini-2.5-flash-lite"
+        assert "/models/gemini-2.5-flash-lite:generateContent" in captured_urls[1]
+
