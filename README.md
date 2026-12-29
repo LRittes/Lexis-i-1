@@ -1,6 +1,6 @@
 # Lexis i+1 — Estado Atual e Roadmap
 
-Aplicativo web local progressivo de inglês (**A2 → B2**) focado no **TOEFL iBT pós-janeiro de 2026**, construído com **TDD estrito** e motor **i+1 determinístico** (no máximo 1 palavra desconhecida por frase).
+Aplicativo web local progressivo de inglês (atualmente **A2 → B2**, com roadmap planejado até **C2**) focado no **TOEFL iBT pós-janeiro de 2026**, construído com **TDD estrito** e motor **i+1 determinístico** (no máximo 1 palavra desconhecida por frase).
 
 ## O que já foi feito
 
@@ -111,3 +111,9 @@ npm run test:frontend:cov
 - [ ] **Input graduado B1 → B2**: textos curtos de leitura diária filtrados automaticamente pelo vocabulário conhecido (`i+1`).
 - [ ] **Modo *shadowing*** com controle de velocidade e pausa por frase.
 - [ ] **Simulados completos de 90 minutos sem intervalo**, treinando gestão de tempo e resistência sob fadiga com relatório final por seção.
+
+### Etapa 4 — Progressão Avançada (C1 → C2)
+- [ ] **Currículo e vocabulário C1/C2**: estruturas avançadas, nuances acadêmicas, expressões idiomáticas e léxico de alta precisão (com validação estrita `i+1`).
+- [ ] **Reescrita progressiva nos prompts de IA**: evoluir o alvo de correção (`b2_rewrite`) dinamicamente de **B2 → C1 → C2** conforme o nível CEFR atual do aluno.
+- [ ] **Mapeamento completo na escala oficial 1 a 6** do TOEFL iBT 2026 alinhada ao CEFR até **C2**.
+- [ ] **Input graduado avançado (C1 → C2)**: textos acadêmicos e argumentativos mais complexos filtrados pelo vocabulário conhecido.
