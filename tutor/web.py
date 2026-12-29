@@ -626,6 +626,20 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
                 result["source"],
                 getattr(ai, "last_used_model", getattr(ai, "model", "")),
             )
+            if result.get("failover_used"):
+                store.add_log(
+                    "info",
+                    "failover",
+                    f"Failover automático para {result['source']} ao gerar exemplo extra.",
+                    str(result.get("failover_reason") or getattr(ai, "last_error_detail", "")),
+                )
+        elif ai.is_configured:
+            store.add_log(
+                "warning",
+                "extra_i1",
+                "IA indisponível — exemplo local validado usado.",
+                str(getattr(ai, "last_error_detail", "") or getattr(ai, "last_error_reason", "")),
+            )
         return jsonify(result)
 
     @app.post("/api/ai-practice/start")
@@ -672,16 +686,35 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
             questions, meta = generate_practice_batch(ai, scope, known, count=question_count, max_retries=1)
         except Exception as exc:
             detail = getattr(ai, "last_error_detail", "")
+            store.add_log(
+                "error",
+                "ai_practice_start",
+                f"Falha ao gerar questões com IA: {exc}",
+                detail,
+            )
             payload = {"error": f"Falha ao gerar questoes com IA: {exc}"}
             if detail:
                 payload["detail"] = detail
             return jsonify(payload), 502
 
         if not questions:
+            store.add_log(
+                "error",
+                "ai_practice_start",
+                "A IA não retornou questões válidas na regra i+1.",
+                str(getattr(ai, "last_error_detail", "") or getattr(ai, "last_error_reason", "")),
+            )
             return jsonify({"error": "A IA nao retornou questoes validas na regra i+1. Tente novamente."}), 502
 
         if meta.get("provider") in {"openrouter", "gemini"} and meta.get("model"):
             store.record_working_model(meta["provider"], meta["model"])
+        if meta.get("failover_used"):
+            store.add_log(
+                "info",
+                "failover",
+                f"Failover automático para {meta.get('provider')} ao gerar prática com IA.",
+                str(meta.get("failover_reason") or ""),
+            )
 
         sid = store.create_ai_practice_session(selected_topic_id, questions, meta)
         public_questions = [
@@ -729,6 +762,20 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
             store.record_working_model(
                 graded["source"],
                 getattr(ai, "last_used_model", getattr(ai, "model", "")),
+            )
+            if graded.get("failover_used"):
+                store.add_log(
+                    "info",
+                    "failover",
+                    f"Failover automático para {graded['source']} ao corrigir questão.",
+                    str(graded.get("failover_reason") or ""),
+                )
+        elif ai.is_configured and user_answer.strip():
+            store.add_log(
+                "warning",
+                "ai_practice_grade",
+                "IA indisponível — correção determinística usada.",
+                str(getattr(ai, "last_error_detail", "") or getattr(ai, "last_error_reason", "")),
             )
 
         added_to_srs = False
@@ -914,7 +961,34 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
                 check_res.get("provider") or provider,
                 check_res.get("model") or model,
             )
+        else:
+            store.add_log(
+                "error",
+                "settings_test",
+                f"Falha ao validar chave ({provider}/{model}).",
+                str(check_res.get("detail") or check_res.get("message") or ""),
+            )
         return jsonify(check_res)
+
+    @app.get("/api/logs")
+    def api_list_logs():
+        level = request.args.get("level", "all")
+        raw_limit = request.args.get("limit", "100")
+        try:
+            limit = max(1, min(500, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit = 100
+        return jsonify(
+            {
+                "items": store.list_logs(level=None if level == "all" else level, limit=limit),
+                "counts": store.get_log_counts(),
+            }
+        )
+
+    @app.post("/api/logs/clear")
+    def api_clear_logs():
+        deleted = store.clear_logs()
+        return jsonify({"ok": True, "deleted": deleted})
 
     @app.get("/api/errors/recurring")
     def api_recurring_errors():

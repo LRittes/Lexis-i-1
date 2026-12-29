@@ -748,3 +748,116 @@ class TestSettingsAndExport:
         )
         assert rev.status_code == 200
         assert rev.get_json()["card"]["interval_days"] == 4
+
+    def test_logs_endpoints_record_ai_failures_filter_and_clear(self, tmp_path):
+        import httpx
+        from tutor.ai_client import AIClient
+
+        client = _client(tmp_path)
+        app = client.application
+        store = app.config["STORAGE"]
+
+        empty = client.get("/api/logs")
+        assert empty.status_code == 200
+        assert empty.get_json()["counts"]["total"] == 0
+
+        # Failing settings test logs an error
+        app.config["AI_CLIENT_FACTORY"] = lambda cfg: AIClient(
+            api_key=cfg["api_key"],
+            provider=cfg["ai_provider"],
+            model=cfg["ai_model"],
+            transport=httpx.MockTransport(lambda req: httpx.Response(429, json={"error": {"message": "Rate limit hit"}})),
+        )
+        client.post(
+            "/api/settings/test",
+            json={"ai_provider": "openrouter", "ai_model": "m1", "api_key": "sk-bad"},
+        )
+        logs = client.get("/api/logs?level=error&limit=bad").get_json()
+        assert logs["counts"]["error"] >= 1
+        assert logs["items"][0]["source"] == "settings_test"
+        assert "Rate limit hit" in logs["items"][0]["detail"]
+
+        # Failing AI practice grading logs a warning
+        client.post(
+            "/api/settings",
+            json={"primary_provider": "openrouter", "openrouter_api_key": "sk-bad", "ai_enabled": True},
+        )
+        ai_sid = store.create_ai_practice_session(
+            None,
+            [
+                {
+                    "id": "aiq_log",
+                    "type": "fill_blank",
+                    "prompt_pt": "Complete:",
+                    "sentence": "She ___ daily.",
+                    "expected_answer": "works",
+                    "full_sentence": "She works daily.",
+                    "grammar_tags": ["he_she_it"],
+                }
+            ],
+            {},
+        )
+        ans = client.post(
+            f"/api/ai-practice/{ai_sid}/answer",
+            json={"question_id": "aiq_log", "answer": "works"},
+        )
+        assert ans.status_code == 200
+        assert ans.get_json()["source"] == "deterministic_fallback"
+        warns = client.get("/api/logs?level=warning").get_json()
+        assert any(item["source"] == "ai_practice_grade" for item in warns["items"])
+
+        # Clear logs
+        cleared = client.post("/api/logs/clear")
+        assert cleared.status_code == 200
+        assert cleared.get_json()["ok"] is True
+        assert client.get("/api/logs").get_json()["counts"]["total"] == 0
+
+        # extra-i1 logs warning when AI configured fails, and info when failover succeeds
+        store.set_settings(primary_provider="openrouter", openrouter_api_key="sk-bad", ai_enabled=True)
+        extra_fail = client.post("/api/lessons/g01_pronouns_be/extra-i1")
+        assert extra_fail.status_code == 200
+        assert any(i["source"] == "extra_i1" for i in client.get("/api/logs?level=warning").get_json()["items"])
+
+        store.set_settings(
+            primary_provider="openrouter",
+            secondary_provider="gemini",
+            openrouter_api_key="sk-bad",
+            gemini_direct_api_key="AIza-ok",
+            ai_enabled=True,
+        )
+
+        def failover_factory(cfg):
+            if cfg["ai_provider"] == "openrouter":
+                return AIClient(
+                    api_key=cfg["api_key"],
+                    provider="openrouter",
+                    model=cfg["ai_model"],
+                    transport=httpx.MockTransport(lambda req: httpx.Response(429, json={"error": {"message": "429"}})),
+                )
+            return AIClient(
+                api_key=cfg["api_key"],
+                provider="gemini",
+                model=cfg["ai_model"],
+                transport=httpx.MockTransport(
+                    lambda req: httpx.Response(
+                        200,
+                        json={
+                            "candidates": [
+                                {
+                                    "content": {
+                                        "parts": [
+                                            {"text": json.dumps({"sentence": "She is punctual today.", "pt_translation": "Ela é pontual."})}
+                                        ]
+                                    }
+                                }
+                            ]
+                        },
+                    )
+                ),
+            )
+
+        app.config["AI_CLIENT_FACTORY"] = failover_factory
+        extra_fo = client.post("/api/lessons/g01_pronouns_be/extra-i1")
+        assert extra_fo.status_code == 200
+        assert extra_fo.get_json()["failover_used"] is True
+        assert any(i["source"] == "failover" for i in client.get("/api/logs?level=info").get_json()["items"])

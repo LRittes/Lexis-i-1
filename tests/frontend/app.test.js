@@ -1904,4 +1904,98 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     assert.equal(caseInsensitive.length, 1);
     assert.equal(vm.runInContext('buildStarterSelection(null, null)', context).length, 0);
   });
+
+  it("renders logs tab with filtering, Ver mais modal, refresh, and clear actions", async () => {
+    let logsData = {
+      counts: { total: 2, error: 1, warning: 1, info: 0 },
+      items: [
+        {
+          id: 2,
+          level: "warning",
+          source: "ai_practice_grade",
+          message: "IA indisponível — correção determinística usada.",
+          detail: "openrouter: HTTP 429 " + "UPSTREAM_DETAIL ".repeat(12),
+          created_at: "2026-12-29T19:40:00+00:00",
+        },
+        {
+          id: 1,
+          level: "error",
+          source: "settings_test",
+          message: "Falha na validação da chave.",
+          detail: "",
+          created_at: "2026-12-29T19:30:00+00:00",
+        },
+      ],
+    };
+    let confirmOk = true;
+    const { doc, fire, context } = mountApp(
+      {
+        "GET /api/logs": () => ({ ok: true, status: 200, json: logsData }),
+        "POST /api/logs/clear": () => {
+          logsData = { counts: { total: 0, error: 0, warning: 0, info: 0 }, items: [] };
+          return { ok: true, status: 200, json: { ok: true, deleted: 2 } };
+        },
+      },
+      { confirm: () => confirmOk }
+    );
+    await flushPromises();
+
+    // Navigate to Logs tab
+    const navLink = doc.querySelector('[data-nav="logs"]');
+    assert.ok(navLink);
+    navLink.click();
+    const listEl = await waitForSelector(doc, "#logs-list");
+    assert.match(listEl.textContent, /IA indisponível/);
+    assert.match(listEl.textContent, /Falha na validação da chave/);
+
+    // Filter radio changes reload logs (error, warning, info)
+    doc.getElementById("lf-error").checked = true;
+    fire(doc.getElementById("lf-error"), "change");
+    await flushPromises();
+    doc.getElementById("lf-info").checked = true;
+    fire(doc.getElementById("lf-info"), "change");
+    await flushPromises();
+    doc.getElementById("lf-warning").checked = true;
+    fire(doc.getElementById("lf-warning"), "change");
+    await flushPromises();
+
+    // Clicking Ver mais opens the modal with full technical detail
+    const moreBtn = doc.querySelector("#logs-list .error-show-more-btn");
+    assert.ok(moreBtn);
+    moreBtn.click();
+    assert.equal(doc.getElementById("error-modal-backdrop").hidden, false);
+    assert.match(doc.getElementById("error-modal-body").textContent, /UPSTREAM_DETAIL/);
+    doc.getElementById("error-modal-ok").click();
+
+    // Cover fallback branches for loadLogs / renderLogsView / missing modal entry / cancelled clear
+    logsData = { items: null, counts: null };
+    doc.getElementById("refresh-logs-btn").click();
+    await flushPromises();
+    vm.runInContext(
+      'state.logsCounts = null; state.logsItems = null; renderLogsView();',
+      context
+    );
+    vm.runInContext(
+      'state.logsCounts = { total: 1, error: 0, warning: 0, info: 1 }; state.logsItems = [{ id: 9, level: "", source: "", message: "", detail: "d", created_at: "" }]; renderLogsView();',
+      context
+    );
+    doc.querySelector("#logs-list .error-show-more-btn").click();
+    doc.getElementById("error-modal-ok").click();
+    vm.runInContext(
+      'state.logsItems = [{ id: 10, level: "custom", source: "s", message: "m", detail: "d", created_at: "" }]; renderLogsView();',
+      context
+    );
+    const customBtn = doc.querySelector("#logs-list .error-show-more-btn");
+    customBtn.setAttribute("data-log-detail-idx", "99");
+    customBtn.click();
+    confirmOk = false;
+    doc.getElementById("clear-logs-btn").click();
+    await flushPromises();
+    confirmOk = true;
+
+    // Clear logs with confirmation
+    doc.getElementById("clear-logs-btn").click();
+    await flushPromises();
+    assert.match(doc.body.textContent, /Nenhum log registrado/);
+  });
 });

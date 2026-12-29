@@ -26,6 +26,9 @@ const state = {
   vocabSortBy: "lemma",
   vocabSortDir: "asc",
   vocabItems: [],
+  logsFilter: "all",
+  logsItems: [],
+  logsCounts: { total: 0, error: 0, warning: 0, info: 0 },
   settings: null,
   savedKeys: { openrouter: "", gemini: "" },
   popoverTarget: null,
@@ -715,7 +718,23 @@ async function navigate(view) {
       gemini: gemKeyData.api_key || "",
     };
     renderSettingsView();
+    return;
   }
+
+  if (view === "logs") {
+    await refreshCoreState();
+    await loadLogs();
+  }
+}
+
+async function loadLogs() {
+  const params = new URLSearchParams();
+  params.set("level", state.logsFilter);
+  params.set("limit", "100");
+  const data = await api(`/api/logs?${params.toString()}`);
+  state.logsItems = Array.isArray(data.items) ? data.items : [];
+  state.logsCounts = data.counts || { total: 0, error: 0, warning: 0, info: 0 };
+  renderLogsView();
 }
 
 async function loadVocabulary() {
@@ -1413,15 +1432,19 @@ function renderAIPracticeView() {
 
   let feedbackHtml = "";
   if (resp) {
+    const isFallback = resp.source === "deterministic_fallback";
     const srcText =
       resp.source === "openrouter"
         ? "OpenRouter"
         : resp.source === "gemini"
         ? "Gemini"
-        : "fallback determinístico";
+        : "IA indisponível — correção determinística";
+    const logsLinkHtml = isFallback
+      ? ` <button type="button" class="log-link-btn" data-open-logs>Ver Logs</button>`
+      : "";
     feedbackHtml = `
       <div class="feedback-box ${resp.is_correct ? "is-correct" : "is-wrong"}">
-        <p><strong>${resp.is_correct ? "Correto." : "Incorreto."}</strong> <span class="small muted">(Correção: ${esc(srcText)}${resp.used_hint ? ", com dica" : ""}${resp.added_to_srs ? ", enviado ao SRS" : ""})</span></p>
+        <p><strong>${resp.is_correct ? "Correto." : "Incorreto."}</strong> <span class="small muted">(${esc(srcText)}${resp.used_hint ? ", com dica" : ""}${resp.added_to_srs ? ", enviado ao SRS" : ""})</span>${logsLinkHtml}</p>
         <p class="small">${esc(resp.explanation)}</p>
         ${!resp.is_correct ? `<p class="small"><strong>Resposta de referência:</strong> ${esc(resp.correct_answer)}</p>` : ""}
         ${resp.b2_rewrite ? `<div class="writing-part small"><strong>Versão nível B2:</strong> ${esc(resp.b2_rewrite)}</div>` : ""}
@@ -1467,6 +1490,9 @@ function renderAIPracticeView() {
     </section>`;
 
   document.getElementById("exit-ai-btn").addEventListener("click", () => navigate("today"));
+  rootEl.querySelectorAll("[data-open-logs]").forEach((btn) => {
+    btn.addEventListener("click", () => navigate("logs"));
+  });
 
   rootEl.querySelectorAll("[data-set-difficulty]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2517,6 +2543,93 @@ function renderSettingsView() {
     } catch (err) {
       showErrorToast(err, { title: "Erro ao zerar progresso" });
     }
+  });
+}
+
+function renderLogsView() {
+  const counts = state.logsCounts || { total: 0, error: 0, warning: 0, info: 0 };
+  const items = Array.isArray(state.logsItems) ? state.logsItems : [];
+  const levelLabels = { error: "Erro", warning: "Aviso", info: "Info" };
+
+  const rowsHtml = items
+    .map((item) => {
+      const lvl = item.level || "info";
+      const timeStr = String(item.created_at || "").replace("T", " ").slice(0, 19);
+      const hasDetail = Boolean(item.detail && String(item.detail).trim());
+      return `
+        <li class="log-row">
+          <div class="log-row-head">
+            <div class="log-badges">
+              <span class="log-badge is-${esc(lvl)}">${esc(levelLabels[lvl] || lvl)}</span>
+              <span class="small muted">${esc(item.source || "app")}</span>
+            </div>
+            <span class="small muted tabular">${esc(timeStr)}</span>
+          </div>
+          <div class="error-inline-row">
+            <p class="small error-inline-text">${esc(item.message || "")}</p>
+            ${
+              hasDetail
+                ? `<button type="button" class="error-show-more-btn" data-log-detail-idx="${items.indexOf(item)}">Ver mais</button>`
+                : ""
+            }
+          </div>
+        </li>`;
+    })
+    .join("");
+
+  rootEl.innerHTML = `
+    <div class="page-header">
+      <h1>Logs</h1>
+      <p class="muted">Histórico de indisponibilidades da IA, fallbacks determinísticos, failovers e erros técnicos.</p>
+    </div>
+    <section class="panel">
+      <div class="logs-toolbar">
+        <div class="segmented" role="radiogroup" aria-label="Filtrar logs">
+          <input type="radio" name="lfilter" id="lf-all" value="all" ${state.logsFilter === "all" ? "checked" : ""}>
+          <label for="lf-all">Todos (${counts.total})</label>
+          <input type="radio" name="lfilter" id="lf-error" value="error" ${state.logsFilter === "error" ? "checked" : ""}>
+          <label for="lf-error">Erros (${counts.error})</label>
+          <input type="radio" name="lfilter" id="lf-warning" value="warning" ${state.logsFilter === "warning" ? "checked" : ""}>
+          <label for="lf-warning">Avisos (${counts.warning})</label>
+          <input type="radio" name="lfilter" id="lf-info" value="info" ${state.logsFilter === "info" ? "checked" : ""}>
+          <label for="lf-info">Info (${counts.info})</label>
+        </div>
+        <div class="action-row" style="margin-top:0;">
+          <button type="button" class="btn-secondary btn-compact" id="refresh-logs-btn">Atualizar</button>
+          <button type="button" class="btn-secondary btn-compact btn-danger" id="clear-logs-btn">Limpar logs</button>
+        </div>
+      </div>
+      <ul class="logs-list" id="logs-list">
+        ${rowsHtml || '<li class="muted small">Nenhum log registrado para este filtro.</li>'}
+      </ul>
+    </section>`;
+
+  rootEl.querySelectorAll('input[name="lfilter"]').forEach((radio) => {
+    radio.addEventListener("change", () => {
+      state.logsFilter = radio.value;
+      loadLogs();
+    });
+  });
+
+  rootEl.querySelectorAll("[data-log-detail-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const entry = items[Number(btn.getAttribute("data-log-detail-idx"))];
+      if (!entry) return;
+      openErrorModal({
+        title: `Log: ${entry.source}`,
+        message: composeFullErrorText(entry.message, entry.detail),
+        meta: `${levelLabels[entry.level] || entry.level} · ${String(entry.created_at || "").replace("T", " ").slice(0, 19)}`,
+        triggerEl: btn,
+      });
+    });
+  });
+
+  document.getElementById("refresh-logs-btn").addEventListener("click", () => loadLogs());
+  document.getElementById("clear-logs-btn").addEventListener("click", async () => {
+    if (!window.confirm("Deseja limpar todos os logs registrados?")) return;
+    await api("/api/logs/clear", { method: "POST" });
+    await loadLogs();
+    showToast("Logs limpos.");
   });
 }
 

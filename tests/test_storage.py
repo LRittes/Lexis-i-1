@@ -384,3 +384,35 @@ class TestStorageTopicsSessionsAndSRS:
             conn.execute("UPDATE settings SET working_models_json = '[]' WHERE id = 1")
             conn.commit()
         assert store.get_working_models() == {"openrouter": [], "gemini": []}
+
+    def test_event_logs_add_filter_prune_and_clear(self, tmp_path):
+        store = Storage(tmp_path / "logs.db")
+        assert store.list_logs() == []
+        assert store.get_log_counts() == {"total": 0, "error": 0, "warning": 0, "info": 0}
+
+        store.add_log("info", "failover", "Usando Gemini", "openrouter: HTTP 429", max_entries=3)
+        store.add_log("warning", "ai_practice_grade", "IA indisponivel", "timeout", max_entries=3)
+        store.add_log("error", "settings_test", "Falha na chave", "HTTP 401", max_entries=3)
+        store.add_log("error", "ai_practice_start", "Erro ao gerar", "502", max_entries=3)
+
+        all_logs = store.list_logs()
+        assert len(all_logs) == 3  # oldest pruned cleanly
+        assert all_logs[0]["source"] == "ai_practice_start"
+        assert all_logs[0]["level"] == "error"
+
+        warnings = store.list_logs(level="warning")
+        assert len(warnings) == 1
+        assert warnings[0]["source"] == "ai_practice_grade"
+
+        # Invalid level falls back to unfiltered list
+        assert len(store.list_logs(level="bogus")) == 3
+        # Invalid level on add_log normalizes to "info"
+        norm = store.add_log("weird", "src", "msg", max_entries=5)
+        assert norm["level"] == "info"
+
+        counts = store.get_log_counts()
+        assert counts == {"total": 4, "error": 2, "warning": 1, "info": 1}
+
+        deleted = store.clear_logs()
+        assert deleted == 4
+        assert store.list_logs() == []

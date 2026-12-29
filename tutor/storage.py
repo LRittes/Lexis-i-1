@@ -121,6 +121,15 @@ class Storage:
                     created_at TEXT NOT NULL,
                     completed_at TEXT
                 );
+
+                CREATE TABLE IF NOT EXISTS event_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    level TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    detail TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             conn.execute(
@@ -919,6 +928,75 @@ class Storage:
                 (score, now, session_id),
             )
             conn.commit()
+
+    # ---------- Event Logs ----------
+    def add_log(
+        self,
+        level: str,
+        source: str,
+        message: str,
+        detail: str = "",
+        max_entries: int = 500,
+    ) -> Dict[str, Any]:
+        norm_level = str(level or "info").strip().lower()
+        if norm_level not in {"error", "warning", "info"}:
+            norm_level = "info"
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO event_logs (level, source, message, detail, created_at) VALUES (?, ?, ?, ?, ?)",
+                (norm_level, str(source or "app"), str(message or ""), str(detail or ""), now),
+            )
+            log_id = cur.lastrowid
+            conn.execute(
+                """
+                DELETE FROM event_logs
+                WHERE id NOT IN (SELECT id FROM event_logs ORDER BY id DESC LIMIT ?)
+                """,
+                (max(1, int(max_entries)),),
+            )
+            conn.commit()
+        return {
+            "id": log_id,
+            "level": norm_level,
+            "source": str(source or "app"),
+            "message": str(message or ""),
+            "detail": str(detail or ""),
+            "created_at": now,
+        }
+
+    def list_logs(self, level: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        norm = str(level or "").strip().lower()
+        clauses = []
+        params: List[Any] = []
+        if norm in {"error", "warning", "info"}:
+            clauses.append("level = ?")
+            params.append(norm)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(500, int(limit))))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT id, level, source, message, detail, created_at FROM event_logs {where} ORDER BY id DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_log_counts(self) -> Dict[str, int]:
+        counts = {"total": 0, "error": 0, "warning": 0, "info": 0}
+        with self._connect() as conn:
+            rows = conn.execute("SELECT level, COUNT(*) AS cnt FROM event_logs GROUP BY level").fetchall()
+        for r in rows:
+            lvl = r["level"]
+            if lvl in counts:
+                counts[lvl] = r["cnt"]
+                counts["total"] += r["cnt"]
+        return counts
+
+    def clear_logs(self) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM event_logs")
+            conn.commit()
+            return int(cur.rowcount or 0)
 
     # ---------- Export / Reset ----------
     def export_state(self) -> Dict[str, Any]:

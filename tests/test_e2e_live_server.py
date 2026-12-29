@@ -456,3 +456,11 @@ class TestE2ELiveServer:
             rec_res = http.get("/api/errors/recurring?limit=5")
             assert rec_res.status_code == 200
             assert rec_res.json()["total_errors"] == 0
+
+            logs_res = http.get("/api/logs")
+            assert logs_res.status_code == 200
+            assert "counts" in logs_res.json()
+            assert "items" in logs_res.json()
+            clear_res = http.post("/api/logs/clear", json={})
+            assert clear_res.status_code == 200
+            assert clear_res.json()["ok"] is True
