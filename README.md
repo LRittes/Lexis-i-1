@@ -81,7 +81,7 @@ npm run test:frontend:cov
 - [x] **Painel de erros recorrentes** agrupando os tipos de falha mais frequentes por tag gramatical (ex.: `he_she_it`, `spelling`, `past_contrast`) com contagem por origem (lição/IA) e atalho de revisão na tela Hoje.
 - [x] **Geração de exercícios completos extras via IA** (bateria configurável de 5/10/15/20 questões na tela Hoje, validadas pelo motor determinístico `i+1` e corrigidas pela IA com fallback local).
 - [x] **Expansão do banco local de exemplos e vocabulário** (678 lemmas únicos em `base_vocab.py` com *Academic Word List* e vocabulário cotidiano de campus, e 6 exemplos `i+1` por tópico nos 15 tópicos da Fase 1).
-- [ ] **Inspeção visual automatizada** em desktop (`1280x800`) e mobile (`390x844`).
+- [x] **Inspeção visual automatizada** em desktop (`1280x800`) e mobile (`390x844`) via Firefox headless (`scripts/visual_inspect.py` + `tests/test_visual_inspection.py`).
 
 ### Etapa 2B — Áudio, Fonética, Listening e Speaking (TOEFL iBT 2026)
 - [ ] **Camada de áudio (TTS/STT)** via Web Speech API (gratuita no navegador) ou provedor externo opcional.
