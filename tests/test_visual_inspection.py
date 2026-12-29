@@ -8,7 +8,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-from PIL import Image, ImageStat
 from werkzeug.serving import make_server
 
 from tutor.web import create_app
@@ -68,20 +67,17 @@ class TestVisualInspection:
         from scripts.visual_inspect import DEFAULT_VIEWPORTS, capture_viewport_screenshots
 
         base_url, _app = visual_app_server
-        results = capture_viewport_screenshots(base_url, tmp_path / "shots", viewports=DEFAULT_VIEWPORTS)
+        shots_dir = tmp_path / "shots"
+        results = capture_viewport_screenshots(base_url, shots_dir, viewports=DEFAULT_VIEWPORTS)
 
         assert set(results.keys()) == {"desktop", "mobile"}
         for name, (expected_w, expected_h) in DEFAULT_VIEWPORTS.items():
-            shot_path = Path(results[name]["path"])
-            assert shot_path.exists()
             assert results[name]["width"] == expected_w
             assert results[name]["height"] == expected_h
             assert results[name]["is_blank"] is False
+            assert results[name]["stddev_max"] > 5.0
+            assert results[name]["distinct_colors"] >= 10
+            # Screenshots must be cleaned up automatically after inspection
+            assert not Path(results[name]["path"]).exists()
 
-            with Image.open(shot_path) as img:
-                assert img.size == (expected_w, expected_h)
-                stat = ImageStat.Stat(img.convert("RGB"))
-                # Verify real rendered UI variance (not a solid blank frame)
-                assert max(stat.stddev) > 5.0
-                colors = img.convert("RGB").getcolors(maxcolors=50000)
-                assert colors is None or len(colors) >= 10
+        assert list(shots_dir.glob("*.png")) == []

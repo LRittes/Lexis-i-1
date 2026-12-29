@@ -24,12 +24,15 @@ def inspect_image(image_path: Path) -> Dict[str, object]:
         rgb = img.convert("RGB")
         width, height = rgb.size
         stddev = ImageStat.Stat(rgb).stddev
+        colors = rgb.getcolors(maxcolors=50000)
+        distinct_colors = len(colors) if colors is not None else 50001
         is_blank = max(stddev) < 2.0
     return {
         "path": str(image_path),
         "width": width,
         "height": height,
         "stddev_max": round(max(stddev), 2),
+        "distinct_colors": distinct_colors,
         "is_blank": is_blank,
     }
 
@@ -39,6 +42,7 @@ def capture_viewport_screenshots(
     output_dir: Path,
     viewports: Optional[Dict[str, Tuple[int, int]]] = None,
     timeout: int = 30,
+    cleanup: bool = True,
 ) -> Dict[str, Dict[str, object]]:
     """Capture headless Firefox screenshots for each configured viewport."""
     firefox_bin = shutil.which("firefox")
@@ -52,25 +56,29 @@ def capture_viewport_screenshots(
 
     for name, (width, height) in chosen_viewports.items():
         shot_path = target_dir / f"{name}_{width}x{height}.png"
-        with tempfile.TemporaryDirectory(prefix=f"lexis-ff-{name}-") as profile_dir:
-            env = {**os.environ, "MOZ_HEADLESS": "1"}
-            cmd = [
-                firefox_bin,
-                "--headless",
-                "-no-remote",
-                "-profile",
-                profile_dir,
-                f"--window-size={width},{height}",
-                f"--screenshot={shot_path}",
-                base_url,
-            ]
-            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
-            if proc.returncode != 0 or not shot_path.exists():
-                raise RuntimeError(
-                    f"Firefox failed capturing {name} ({width}x{height}): "
-                    f"code={proc.returncode} stderr={proc.stderr.strip()}"
-                )
-        results[name] = inspect_image(shot_path)
+        try:
+            with tempfile.TemporaryDirectory(prefix=f"lexis-ff-{name}-") as profile_dir:
+                env = {**os.environ, "MOZ_HEADLESS": "1"}
+                cmd = [
+                    firefox_bin,
+                    "--headless",
+                    "-no-remote",
+                    "-profile",
+                    profile_dir,
+                    f"--window-size={width},{height}",
+                    f"--screenshot={shot_path}",
+                    base_url,
+                ]
+                proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
+                if proc.returncode != 0 or not shot_path.exists():
+                    raise RuntimeError(
+                        f"Firefox failed capturing {name} ({width}x{height}): "
+                        f"code={proc.returncode} stderr={proc.stderr.strip()}"
+                    )
+            results[name] = inspect_image(shot_path)
+        finally:
+            if cleanup and shot_path.exists():
+                shot_path.unlink()
     return results
 
 
@@ -83,6 +91,7 @@ def _find_free_port() -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Capture desktop and mobile screenshots of Lexis i+1.")
     parser.add_argument("--out", default="artifacts/visual", help="Output directory for PNG screenshots.")
+    parser.add_argument("--keep", action="store_true", help="Keep screenshot PNG files after inspection.")
     args = parser.parse_args()
 
     from werkzeug.serving import make_server
@@ -101,7 +110,11 @@ def main() -> None:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            res = capture_viewport_screenshots(f"http://127.0.0.1:{port}", Path(args.out))
+            res = capture_viewport_screenshots(
+                f"http://127.0.0.1:{port}",
+                Path(args.out),
+                cleanup=not args.keep,
+            )
             for name, info in res.items():
                 print(f"{name}: {info['width']}x{info['height']} blank={info['is_blank']} -> {info['path']}")
         finally:
