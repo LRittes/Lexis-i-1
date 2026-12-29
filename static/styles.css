@@ -1036,6 +1036,10 @@ textarea {
   margin-top: 0.3rem;
 }
 
+.working-models-wrap {
+  margin-top: 0.45rem;
+}
+
 .diagnostic-item {
   padding: 1.15rem 0;
   border-bottom: 1px solid var(--border);

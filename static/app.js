@@ -2095,6 +2095,9 @@ function renderSettingsView() {
         <div class="settings-field" id="ai-model-field">
           <label for="ai-model-input" id="ai-model-label">Modelo (${isOpenRouter ? "OpenRouter" : "Gemini"})</label>
           <input type="text" id="ai-model-input" value="${esc(providerModels[savedPrimary])}" placeholder="${isOpenRouter ? "Ex.: google/gemini-2.0-flash-001 ou openai/gpt-4o-mini" : "Ex.: gemini-2.5-flash"}">
+          <div class="working-models-wrap" id="working-models-wrap" hidden>
+            <select id="working-models-select" aria-label="Modelos que já funcionaram"></select>
+          </div>
         </div>
         <div class="settings-field">
           <label for="ai-key-input" id="ai-key-label">Chave da API ${isOpenRouter ? "OpenRouter" : "Gemini"} ${esc(getSavedSuffix(savedPrimary))}</label>
@@ -2132,6 +2135,8 @@ function renderSettingsView() {
   const secondarySel = document.getElementById("secondary-provider-select");
   const modelLabel = document.getElementById("ai-model-label");
   const modelInput = document.getElementById("ai-model-input");
+  const workingModelsWrap = document.getElementById("working-models-wrap");
+  const workingModelsSelect = document.getElementById("working-models-select");
   const keyLabel = document.getElementById("ai-key-label");
   const keyInput = document.getElementById("ai-key-input");
   const eyeBtn = document.getElementById("toggle-key-visibility");
@@ -2140,6 +2145,35 @@ function renderSettingsView() {
   const testKeyBtn = document.getElementById("test-key-btn");
   let activeProvider = savedPrimary;
   const draftKeys = { openrouter: savedKeys.openrouter || "", gemini: savedKeys.gemini || "" };
+  let workingModels = cfg.working_models || { openrouter: [], gemini: [] };
+
+  const renderWorkingModelsDropdown = (prov) => {
+    const list = Array.isArray(workingModels?.[prov]) ? workingModels[prov] : [];
+    if (list.length === 0) {
+      workingModelsWrap.hidden = true;
+      workingModelsSelect.innerHTML = "";
+      return;
+    }
+    const currentVal = modelInput.value.trim();
+    const opts = [
+      `<option value="">Modelos que já funcionaram (${list.length})</option>`,
+      ...list.map(
+        (m) => `<option value="${esc(m)}" ${m === currentVal ? "selected" : ""}>${esc(m)}</option>`
+      ),
+    ];
+    workingModelsSelect.innerHTML = opts.join("");
+    workingModelsWrap.hidden = false;
+  };
+
+  renderWorkingModelsDropdown(activeProvider);
+
+  workingModelsSelect.addEventListener("change", () => {
+    const chosen = workingModelsSelect.value.trim();
+    if (!chosen) return;
+    modelInput.value = chosen;
+    providerModels[activeProvider] = chosen;
+    clearTestResult();
+  });
 
   const setKeyVisible = (visible) => {
     keyInput.type = visible ? "text" : "password";
@@ -2185,6 +2219,7 @@ function renderSettingsView() {
       keyInput.value = draftKeys[activeProvider];
       keyInput.placeholder = orSelected ? "sk-or-v1-..." : "AIza...";
       clearBtn.hidden = !providersInfo[activeProvider]?.has_api_key;
+      renderWorkingModelsDropdown(activeProvider);
       setKeyVisible(false);
       clearTestResult();
     });
@@ -2220,6 +2255,11 @@ function renderSettingsView() {
       const isOk = Boolean(res.ok && data.valid);
       testResultEl.className = `feedback-box ${isOk ? "is-correct" : "is-wrong"}`;
       if (isOk) {
+        if (data.working_models && typeof data.working_models === "object") {
+          workingModels = data.working_models;
+          if (state.settings) state.settings.working_models = data.working_models;
+          renderWorkingModelsDropdown(activeProvider);
+        }
         testResultEl.innerHTML = `<p class="small"><strong>Chave válida.</strong> ${esc(data.message || "")}</p>`;
         testResultEl.hidden = false;
       } else {

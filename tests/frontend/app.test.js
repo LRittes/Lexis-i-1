@@ -1592,4 +1592,84 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     vm.runInContext('state.recurringErrors = { total_errors: 0, items: "bad" }; renderTodayView();', context);
     assert.match(doc.getElementById("recurring-errors-panel").textContent, /Nenhum erro recorrente/);
   });
+
+  it("displays and updates working models dropdown in settings and handles switching providers", async () => {
+    const { doc, fire, context } = mountApp({
+      "GET /api/settings": () => ({
+        ok: true,
+        status: 200,
+        json: {
+          ...makeAppState().settings,
+          working_models: {
+            openrouter: ["openai/gpt-4o-mini", "google/gemini-2.0-flash-001"],
+            gemini: [],
+          },
+        },
+      }),
+      "GET /api/settings/key": () => ({
+        ok: true,
+        status: 200,
+        json: { has_api_key: true, ai_provider: "openrouter", api_key: "sk-1" },
+      }),
+      "POST /api/settings/test": () => ({
+        ok: true,
+        status: 200,
+        json: {
+          valid: true,
+          provider: "openrouter",
+          model: "anthropic/claude-3.5-haiku",
+          message: "OK",
+          working_models: {
+            openrouter: ["anthropic/claude-3.5-haiku", "openai/gpt-4o-mini", "google/gemini-2.0-flash-001"],
+            gemini: [],
+          },
+        },
+      }),
+    });
+    await flushPromises();
+    doc.querySelector('[data-nav="settings"]').click();
+    const wrap = await waitForSelector(doc, "#working-models-wrap");
+    const sel = doc.getElementById("working-models-select");
+    const modelInput = doc.getElementById("ai-model-input");
+
+    assert.equal(wrap.hidden, false);
+    assert.equal(sel.options.length, 3); // placeholder + 2 working models
+
+    // Placeholder selection is ignored
+    sel.value = "";
+    fire(sel, "change");
+
+    // Selecting a saved working model populates the model input
+    sel.value = "google/gemini-2.0-flash-001";
+    fire(sel, "change");
+    assert.equal(modelInput.value, "google/gemini-2.0-flash-001");
+
+    // Switching to Gemini (empty working_models list) hides dropdown
+    doc.getElementById("prov-gemini").checked = true;
+    fire(doc.getElementById("prov-gemini"), "change");
+    assert.equal(wrap.hidden, true);
+
+    // Switching back to OpenRouter restores dropdown; valid test updates it immediately
+    doc.getElementById("prov-openrouter").checked = true;
+    fire(doc.getElementById("prov-openrouter"), "change");
+    assert.equal(wrap.hidden, false);
+    modelInput.value = "anthropic/claude-3.5-haiku";
+    doc.getElementById("test-key-btn").click();
+    await flushPromises();
+    assert.equal(sel.options.length, 4);
+    assert.match(sel.textContent, /anthropic\/claude-3\.5-haiku/);
+
+    // Cover state.settings null branch on valid test update
+    vm.runInContext("state.settings = null;", context);
+    doc.getElementById("test-key-btn").click();
+    await flushPromises();
+    assert.equal(sel.options.length, 4);
+
+    // Cover non-array working_models fallback
+    vm.runInContext(
+      'state.settings = { ai_provider: "openrouter", primary_provider: "openrouter", secondary_provider: "none", working_models: { openrouter: null, gemini: null } }; renderSettingsView();',
+      context
+    );
+    assert.equal(doc.getElementById("working-models-wrap").hidden, true);
+  });
 });

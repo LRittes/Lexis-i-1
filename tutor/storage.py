@@ -49,7 +49,8 @@ class Storage:
                     gemini_model TEXT NOT NULL DEFAULT 'gemini-2.5-flash',
                     primary_provider TEXT NOT NULL DEFAULT 'openrouter',
                     secondary_provider TEXT NOT NULL DEFAULT 'gemini',
-                    ai_enabled INTEGER NOT NULL DEFAULT 0
+                    ai_enabled INTEGER NOT NULL DEFAULT 0,
+                    working_models_json TEXT NOT NULL DEFAULT '{}'
                 );
 
                 CREATE TABLE IF NOT EXISTS vocabulary (
@@ -152,6 +153,8 @@ class Storage:
                 conn.execute("ALTER TABLE settings ADD COLUMN primary_provider TEXT NOT NULL DEFAULT 'openrouter'")
             if "secondary_provider" not in cols:
                 conn.execute("ALTER TABLE settings ADD COLUMN secondary_provider TEXT NOT NULL DEFAULT 'gemini'")
+            if "working_models_json" not in cols:
+                conn.execute("ALTER TABLE settings ADD COLUMN working_models_json TEXT NOT NULL DEFAULT '{}'")
 
             conn.execute(
                 """
@@ -288,6 +291,39 @@ class Storage:
             "ai_enabled": bool(row["ai_enabled"]),
         }
 
+    def get_working_models(self) -> Dict[str, List[str]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT working_models_json FROM settings WHERE id = 1").fetchone()
+        raw = row["working_models_json"] if row else "{}"
+        try:
+            parsed = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            parsed = {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+        out: Dict[str, List[str]] = {"openrouter": [], "gemini": []}
+        for prov in ("openrouter", "gemini"):
+            items = parsed.get(prov)
+            if isinstance(items, list):
+                out[prov] = [str(m).strip() for m in items if str(m).strip()]
+        return out
+
+    def record_working_model(self, provider: str, model: str, limit: int = 20) -> Dict[str, List[str]]:
+        prov = str(provider or "").strip().lower()
+        mod = str(model or "").strip()
+        models = self.get_working_models()
+        if prov not in {"openrouter", "gemini"} or not mod:
+            return models
+        updated = [mod] + [m for m in models[prov] if m != mod]
+        models[prov] = updated[:limit]
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE settings SET working_models_json = ? WHERE id = 1",
+                (json.dumps(models),),
+            )
+            conn.commit()
+        return models
+
     def get_settings_public(self) -> Dict[str, Any]:
         raw = self.get_settings_internal()
         key = raw["api_key"] or ""
@@ -301,6 +337,7 @@ class Storage:
             "has_api_key": bool(key or or_key or gem_key),
             "key_preview": self._mask_key(key),
             "ai_enabled": raw["ai_enabled"],
+            "working_models": self.get_working_models(),
             "providers": {
                 "openrouter": {
                     "has_api_key": bool(or_key),

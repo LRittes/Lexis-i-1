@@ -397,6 +397,8 @@ class TestE2ELiveServer:
             assert state["profile"]["streak_days"] >= 1
             assert state["mastered_topics_count"] == 0
             assert len([c for c in app.config["STORAGE"].get_all_srs_cards() if c.item_type == "error"]) == 2
+            # Working model saved automatically after successful AI test/use
+            assert "openai/gpt-4o-mini" in state["settings"]["working_models"]["openrouter"]
 
     def test_e2e_frontend_api_paths_match_flask_routes(self, tmp_path):
         app = create_app(db_path=tmp_path / "route_check.db")

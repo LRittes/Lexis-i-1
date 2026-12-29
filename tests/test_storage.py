@@ -355,3 +355,32 @@ class TestStorageTopicsSessionsAndSRS:
         assert items[0]["ai_count"] == 1
         assert items[0]["last_seen_at"]
         assert store.get_recent_error_tags(limit=2) == ["he_she_it", "past_contrast"]
+
+    def test_working_models_record_dedup_order_and_invalid_json_recovery(self, tmp_path):
+        store = Storage(tmp_path / "models.db")
+        assert store.get_working_models() == {"openrouter": [], "gemini": []}
+
+        # Invalid provider or empty model are ignored
+        assert store.record_working_model("invalid", "m1") == {"openrouter": [], "gemini": []}
+        assert store.record_working_model("openrouter", "   ") == {"openrouter": [], "gemini": []}
+
+        store.record_working_model("openrouter", "openai/gpt-4o-mini")
+        store.record_working_model("openrouter", "google/gemini-2.0-flash-001")
+        store.record_working_model("openrouter", "openai/gpt-4o-mini")
+        store.record_working_model("gemini", "gemini-2.5-flash")
+
+        wm = store.get_working_models()
+        assert wm["openrouter"] == ["openai/gpt-4o-mini", "google/gemini-2.0-flash-001"]
+        assert wm["gemini"] == ["gemini-2.5-flash"]
+        assert store.get_settings_public()["working_models"] == wm
+
+        # Corrupt JSON recovers safely to empty lists
+        with store._connect() as conn:
+            conn.execute("UPDATE settings SET working_models_json = 'not-json' WHERE id = 1")
+            conn.commit()
+        assert store.get_working_models() == {"openrouter": [], "gemini": []}
+
+        with store._connect() as conn:
+            conn.execute("UPDATE settings SET working_models_json = '[]' WHERE id = 1")
+            conn.commit()
+        assert store.get_working_models() == {"openrouter": [], "gemini": []}

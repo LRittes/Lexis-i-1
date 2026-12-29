@@ -421,7 +421,11 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
                 )
                 if ai_fb:
                     result.writing_feedback = ai_fb
-                    result.source = ai.provider
+                    used_prov = getattr(ai, "last_used_provider", ai.provider)
+                    used_model = getattr(ai, "last_used_model", getattr(ai, "model", ""))
+                    result.source = used_prov
+                    if used_prov in {"openrouter", "gemini"} and used_model:
+                        store.record_working_model(used_prov, used_model)
 
         store.record_attempt(
             session_id=session_id,
@@ -616,6 +620,11 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
             fallback_pt=fallback_pt,
             translations=translations,
         )
+        if result.get("source") in {"openrouter", "gemini"}:
+            store.record_working_model(
+                result["source"],
+                getattr(ai, "last_used_model", getattr(ai, "model", "")),
+            )
         return jsonify(result)
 
     @app.post("/api/ai-practice/start")
@@ -670,6 +679,9 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
         if not questions:
             return jsonify({"error": "A IA nao retornou questoes validas na regra i+1. Tente novamente."}), 502
 
+        if meta.get("provider") in {"openrouter", "gemini"} and meta.get("model"):
+            store.record_working_model(meta["provider"], meta["model"])
+
         sid = store.create_ai_practice_session(selected_topic_id, questions, meta)
         public_questions = [
             to_public_practice_question(q, known, translations=translations) for q in questions
@@ -700,6 +712,11 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
         ai = _build_ai_client(store, app)
         cefr = store.get_profile()["cefr_level"]
         graded = grade_ai_practice_answer(ai, question, user_answer, cefr)
+        if graded.get("source") in {"openrouter", "gemini"}:
+            store.record_working_model(
+                graded["source"],
+                getattr(ai, "last_used_model", getattr(ai, "model", "")),
+            )
 
         added_to_srs = False
         if not graded["is_correct"]:
@@ -862,7 +879,13 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
             return jsonify({"valid": False, "message": f"Informe uma chave de API para {label} para testar."}), 400
 
         client = _instantiate_provider_client(provider, candidate_key, model, app)
-        return jsonify(client.test_connection())
+        check_res = client.test_connection()
+        if check_res.get("valid"):
+            check_res["working_models"] = store.record_working_model(
+                check_res.get("provider") or provider,
+                check_res.get("model") or model,
+            )
+        return jsonify(check_res)
 
     @app.get("/api/errors/recurring")
     def api_recurring_errors():

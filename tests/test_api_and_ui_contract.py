@@ -556,3 +556,75 @@ class TestSettingsAndExport:
         assert body["items"][1]["label"] == "Custom tag"
         assert body["items"][1]["topic_id"] is None
         assert body["items"][1]["topic_unlocked"] is False
+
+    def test_working_models_saved_automatically_on_valid_test_and_ai_use(self, tmp_path):
+        import httpx
+        from tutor.ai_client import AIClient
+
+        def fake_factory(cfg):
+            provider = cfg["ai_provider"]
+            api_key = cfg["api_key"]
+            model = cfg["ai_model"]
+
+            def handler(req):
+                if "chat/completions" in str(req.url):
+                    return httpx.Response(
+                        200,
+                        json={
+                            "choices": [
+                                {
+                                    "message": {
+                                        "content": json.dumps(
+                                            {"sentence": "She reads a reliable book.", "pt_translation": "Ela lê."}
+                                        )
+                                    }
+                                }
+                            ]
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "candidates": [
+                            {"content": {"parts": [{"text": "ok"}]}}
+                        ]
+                    },
+                )
+
+            return AIClient(
+                api_key=api_key,
+                provider=provider,
+                model=model,
+                transport=httpx.MockTransport(handler),
+            )
+
+        app = create_app(db_path=tmp_path / "wm.db")
+        app.config["TESTING"] = True
+        app.config["AI_CLIENT_FACTORY"] = fake_factory
+        client = app.test_client()
+
+        # Valid connection test saves model automatically and returns updated working_models
+        test_res = client.post(
+            "/api/settings/test",
+            json={"ai_provider": "openrouter", "ai_model": "openai/gpt-4o-mini", "api_key": "sk-ok"},
+        )
+        assert test_res.status_code == 200
+        body = test_res.get_json()
+        assert body["valid"] is True
+        assert body["working_models"]["openrouter"] == ["openai/gpt-4o-mini"]
+
+        # Save settings and generate extra-i1 with another model -> also saved automatically
+        client.post(
+            "/api/settings",
+            json={
+                "primary_provider": "openrouter",
+                "openrouter_model": "google/gemini-2.0-flash-001",
+                "openrouter_api_key": "sk-ok",
+                "ai_enabled": True,
+            },
+        )
+        extra = client.post("/api/lessons/g01_pronouns_be/extra-i1")
+        assert extra.status_code == 200
+        assert extra.get_json()["source"] == "openrouter"
+        wm = client.get("/api/settings").get_json()["working_models"]
+        assert wm["openrouter"] == ["google/gemini-2.0-flash-001", "openai/gpt-4o-mini"]
