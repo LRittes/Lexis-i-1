@@ -1631,49 +1631,68 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     });
     await flushPromises();
     doc.querySelector('[data-nav="settings"]').click();
-    const wrap = await waitForSelector(doc, "#working-models-wrap");
-    const sel = doc.getElementById("working-models-select");
+    const arrowBtn = await waitForSelector(doc, "#model-dropdown-btn");
+    const menu = doc.getElementById("working-models-menu");
     const modelInput = doc.getElementById("ai-model-input");
 
-    assert.equal(wrap.hidden, false);
-    assert.equal(sel.options.length, 3); // placeholder + 2 working models
+    assert.equal(arrowBtn.hidden, false);
+    assert.equal(menu.hidden, true);
+    assert.equal(arrowBtn.getAttribute("aria-expanded"), "false");
 
-    // Placeholder selection is ignored
-    sel.value = "";
-    fire(sel, "change");
+    // Clicking the right-side arrow opens and toggles closed the dropdown menu anchored inside the input box
+    arrowBtn.click();
+    assert.equal(menu.hidden, false);
+    assert.equal(arrowBtn.getAttribute("aria-expanded"), "true");
+    arrowBtn.click();
+    assert.equal(menu.hidden, true);
+    assert.equal(arrowBtn.getAttribute("aria-expanded"), "false");
+    arrowBtn.click();
+    assert.equal(menu.querySelectorAll("[data-model-option]").length, 2);
 
-    // Selecting a saved working model populates the model input
-    sel.value = "google/gemini-2.0-flash-001";
-    fire(sel, "change");
+    // Selecting an option fills the input, closes menu, and clears test result
+    menu.querySelector('[data-model-option="google/gemini-2.0-flash-001"]').click();
     assert.equal(modelInput.value, "google/gemini-2.0-flash-001");
+    assert.equal(menu.hidden, true);
+    assert.equal(arrowBtn.getAttribute("aria-expanded"), "false");
 
-    // Switching to Gemini (empty working_models list) hides dropdown
+    // Pressing Escape or clicking outside closes an open menu
+    arrowBtn.click();
+    assert.equal(menu.hidden, false);
+    doc.body.dispatchEvent(new doc.defaultView.Event("click", { bubbles: true }));
+    assert.equal(menu.hidden, true);
+    arrowBtn.click();
+    assert.equal(menu.hidden, false);
+    doc.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(menu.hidden, true);
+
+    // Switching to Gemini (empty working_models list) hides arrow button and menu
     doc.getElementById("prov-gemini").checked = true;
     fire(doc.getElementById("prov-gemini"), "change");
-    assert.equal(wrap.hidden, true);
+    assert.equal(arrowBtn.hidden, true);
+    assert.equal(menu.hidden, true);
 
-    // Switching back to OpenRouter restores dropdown; valid test updates it immediately
+    // Switching back to OpenRouter restores arrow button; valid test updates menu immediately
     doc.getElementById("prov-openrouter").checked = true;
     fire(doc.getElementById("prov-openrouter"), "change");
-    assert.equal(wrap.hidden, false);
+    assert.equal(arrowBtn.hidden, false);
     modelInput.value = "anthropic/claude-3.5-haiku";
     doc.getElementById("test-key-btn").click();
     await flushPromises();
-    assert.equal(sel.options.length, 4);
-    assert.match(sel.textContent, /anthropic\/claude-3\.5-haiku/);
+    assert.equal(menu.querySelectorAll("[data-model-option]").length, 3);
+    assert.match(menu.textContent, /anthropic\/claude-3\.5-haiku/);
 
     // Cover state.settings null branch on valid test update
     vm.runInContext("state.settings = null;", context);
     doc.getElementById("test-key-btn").click();
     await flushPromises();
-    assert.equal(sel.options.length, 4);
+    assert.equal(menu.querySelectorAll("[data-model-option]").length, 3);
 
     // Cover non-array working_models fallback
     vm.runInContext(
       'state.settings = { ai_provider: "openrouter", primary_provider: "openrouter", secondary_provider: "none", working_models: { openrouter: null, gemini: null } }; renderSettingsView();',
       context
     );
-    assert.equal(doc.getElementById("working-models-wrap").hidden, true);
+    assert.equal(doc.getElementById("model-dropdown-btn").hidden, true);
   });
 
   it("shows hints on AI practice and pre-fills first 2 starter words in easy sentence_order mode", async () => {

@@ -2160,9 +2160,10 @@ function renderSettingsView() {
         </div>
         <div class="settings-field" id="ai-model-field">
           <label for="ai-model-input" id="ai-model-label">Modelo (${isOpenRouter ? "OpenRouter" : "Gemini"})</label>
-          <input type="text" id="ai-model-input" value="${esc(providerModels[savedPrimary])}" placeholder="${isOpenRouter ? "Ex.: google/gemini-2.0-flash-001 ou openai/gpt-4o-mini" : "Ex.: gemini-2.5-flash"}">
-          <div class="working-models-wrap" id="working-models-wrap" hidden>
-            <select id="working-models-select" aria-label="Modelos que já funcionaram"></select>
+          <div class="model-combo-wrap" id="model-combo-wrap">
+            <input type="text" id="ai-model-input" value="${esc(providerModels[savedPrimary])}" placeholder="${isOpenRouter ? "Ex.: google/gemini-2.0-flash-001 ou openai/gpt-4o-mini" : "Ex.: gemini-2.5-flash"}" autocomplete="off">
+            <button type="button" class="combo-arrow-btn" id="model-dropdown-btn" aria-label="Mostrar modelos que já funcionaram" aria-expanded="false" aria-controls="working-models-menu" title="Modelos que já funcionaram" hidden>▾</button>
+            <ul class="model-dropdown-menu" id="working-models-menu" role="listbox" aria-label="Modelos que já funcionaram" hidden></ul>
           </div>
         </div>
         <div class="settings-field">
@@ -2200,9 +2201,10 @@ function renderSettingsView() {
   const primarySel = document.getElementById("primary-provider-select");
   const secondarySel = document.getElementById("secondary-provider-select");
   const modelLabel = document.getElementById("ai-model-label");
+  const modelComboWrap = document.getElementById("model-combo-wrap");
   const modelInput = document.getElementById("ai-model-input");
-  const workingModelsWrap = document.getElementById("working-models-wrap");
-  const workingModelsSelect = document.getElementById("working-models-select");
+  const modelDropdownBtn = document.getElementById("model-dropdown-btn");
+  const workingModelsMenu = document.getElementById("working-models-menu");
   const keyLabel = document.getElementById("ai-key-label");
   const keyInput = document.getElementById("ai-key-input");
   const eyeBtn = document.getElementById("toggle-key-visibility");
@@ -2213,33 +2215,68 @@ function renderSettingsView() {
   const draftKeys = { openrouter: savedKeys.openrouter || "", gemini: savedKeys.gemini || "" };
   let workingModels = cfg.working_models || { openrouter: [], gemini: [] };
 
+  const closeWorkingModelsMenu = () => {
+    workingModelsMenu.hidden = true;
+    modelDropdownBtn.setAttribute("aria-expanded", "false");
+  };
+
   const renderWorkingModelsDropdown = (prov) => {
     const list = Array.isArray(workingModels?.[prov]) ? workingModels[prov] : [];
+    closeWorkingModelsMenu();
     if (list.length === 0) {
-      workingModelsWrap.hidden = true;
-      workingModelsSelect.innerHTML = "";
+      modelDropdownBtn.hidden = true;
+      modelComboWrap.classList.remove("has-options");
+      workingModelsMenu.innerHTML = "";
       return;
     }
-    const currentVal = modelInput.value.trim();
-    const opts = [
-      `<option value="">Modelos que já funcionaram (${list.length})</option>`,
-      ...list.map(
-        (m) => `<option value="${esc(m)}" ${m === currentVal ? "selected" : ""}>${esc(m)}</option>`
-      ),
-    ];
-    workingModelsSelect.innerHTML = opts.join("");
-    workingModelsWrap.hidden = false;
+    workingModelsMenu.innerHTML = list
+      .map(
+        (m) =>
+          `<li role="none"><button type="button" class="model-dropdown-option" role="option" data-model-option="${esc(m)}">${esc(m)}</button></li>`
+      )
+      .join("");
+    workingModelsMenu.querySelectorAll("[data-model-option]").forEach((optBtn) => {
+      optBtn.addEventListener("click", () => {
+        const chosen = optBtn.getAttribute("data-model-option");
+        modelInput.value = chosen;
+        providerModels[activeProvider] = chosen;
+        closeWorkingModelsMenu();
+        clearTestResult();
+        modelInput.focus();
+      });
+    });
+    modelDropdownBtn.hidden = false;
+    modelComboWrap.classList.add("has-options");
   };
 
   renderWorkingModelsDropdown(activeProvider);
 
-  workingModelsSelect.addEventListener("change", () => {
-    const chosen = workingModelsSelect.value.trim();
-    if (!chosen) return;
-    modelInput.value = chosen;
-    providerModels[activeProvider] = chosen;
-    clearTestResult();
+  modelDropdownBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const open = workingModelsMenu.hidden;
+    workingModelsMenu.hidden = !open;
+    modelDropdownBtn.setAttribute("aria-expanded", open ? "true" : "false");
   });
+
+  if (window.__closeModelDropdown) {
+    document.removeEventListener("click", window.__closeModelDropdown);
+  }
+  window.__closeModelDropdown = (ev) => {
+    if (!modelComboWrap.contains(ev.target)) {
+      closeWorkingModelsMenu();
+    }
+  };
+  document.addEventListener("click", window.__closeModelDropdown);
+
+  if (window.__closeModelDropdownEsc) {
+    document.removeEventListener("keydown", window.__closeModelDropdownEsc);
+  }
+  window.__closeModelDropdownEsc = (ev) => {
+    if (ev.key === "Escape" && !workingModelsMenu.hidden) {
+      closeWorkingModelsMenu();
+    }
+  };
+  document.addEventListener("keydown", window.__closeModelDropdownEsc);
 
   const setKeyVisible = (visible) => {
     keyInput.type = visible ? "text" : "password";

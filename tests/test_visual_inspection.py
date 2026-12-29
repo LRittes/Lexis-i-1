@@ -60,7 +60,7 @@ class TestVisualInspection:
         assert re.search(r"@media\s*\(\s*max-width\s*:", css), "Expected mobile responsive media query"
         assert ".split-grid" in css
         assert ".recurring-error-list" in css
-        assert ".working-models-wrap" in css
+        assert ".model-combo-wrap" in css
 
     @pytest.mark.skipif(shutil.which("firefox") is None, reason="Firefox binary not installed")
     def test_captures_non_blank_desktop_and_mobile_screenshots(self, visual_app_server, tmp_path):
