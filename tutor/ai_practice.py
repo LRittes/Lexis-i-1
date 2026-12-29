@@ -427,6 +427,19 @@ def grade_ai_practice_answer(
         tokens=question.get("tokens", []),
     )
     det = evaluate_exercise(ex, raw_ans)
+    if question["type"] == "translate_pt_en" and raw_ans and not det.is_correct:
+        return {
+            "is_correct": None,
+            "needs_ai_review": True,
+            "explanation": (
+                "A IA está indisponível no momento para avaliar esta tradução livre. "
+                "Compare sua resposta com a referência abaixo ou tente novamente."
+            ),
+            "correct_answer": det.correct_answer,
+            "b2_rewrite": question.get("full_sentence") or question["expected_answer"],
+            "error_tag": "",
+            "source": "deterministic_fallback",
+        }
     out = {
         "is_correct": det.is_correct,
         "explanation": det.explanation,

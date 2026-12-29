@@ -779,9 +779,10 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
             )
 
         added_to_srs = False
+        needs_ai_review = bool(graded.get("needs_ai_review"))
         difficulty = "easy" if str(body.get("difficulty") or "hard").strip().lower() == "easy" else "hard"
         used_hint = bool(body.get("used_hint"))
-        if not graded["is_correct"] or difficulty == "easy" or used_hint:
+        if not needs_ai_review and (not graded["is_correct"] or difficulty == "easy" or used_hint):
             due_tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
             prompt_text = (
                 question.get("sentence_pt")
@@ -836,7 +837,7 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
             {
                 str(a.get("error_tag"))
                 for a in answers.values()
-                if not a.get("is_correct") and a.get("error_tag")
+                if a.get("is_correct") is False and a.get("error_tag")
             }
         )
         store.complete_ai_practice_session(session_id, score)

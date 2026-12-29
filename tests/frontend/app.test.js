@@ -1998,4 +1998,122 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     await flushPromises();
     assert.match(doc.body.textContent, /Nenhum log registrado/);
   });
+
+  it("shows pending AI review UI with Logs link and retry button on translate_pt_en fallback", async () => {
+    let attempt = 0;
+    const { doc } = mountApp({
+      "POST /api/ai-practice/start": () => ({
+        ok: true,
+        status: 200,
+        json: {
+          session_id: "ais_tr",
+          mode: "smart_mix",
+          topics: [],
+          meta: { provider: "openrouter", model: "m" },
+          questions: [
+            {
+              id: "q_tr",
+              type: "translate_pt_en",
+              prompt_pt: "Traduza:",
+              prompt_hard_pt: "Traduza para o inglês:",
+              sentence_pt: "Nós estamos na faculdade.",
+            },
+          ],
+        },
+      }),
+      "POST /api/ai-practice/ais_tr/answer": () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              is_correct: null,
+              needs_ai_review: true,
+              explanation: "IA indisponível no momento.",
+              correct_answer: "We are at college.",
+              b2_rewrite: "We are at college.",
+              source: "deterministic_fallback",
+              added_to_srs: false,
+            },
+          };
+        }
+        if (attempt === 2) {
+          return { ok: false, status: 502, json: { error: "Retry failed" } };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: {
+            is_correct: true,
+            explanation: "Tradução correta e natural.",
+            correct_answer: "We are at the university.",
+            b2_rewrite: "We are currently attending university.",
+            source: "openrouter",
+            added_to_srs: false,
+          },
+        };
+      },
+      "GET /api/logs": () => ({
+        ok: true,
+        status: 200,
+        json: { counts: { total: 0, error: 0, warning: 0, info: 0 }, items: [] },
+      }),
+    });
+    await flushPromises();
+
+    doc.getElementById("start-ai-practice-btn").click();
+    await flushPromises();
+    doc.getElementById("ai-answer-input").value = "We are at the university";
+    doc.getElementById("submit-ai-btn").click();
+    await flushPromises();
+
+    const box = doc.querySelector(".feedback-box");
+    assert.ok(box.classList.contains("is-pending"));
+    assert.match(box.textContent, /IA indisponível/i);
+    assert.ok(doc.querySelector("[data-open-logs]"));
+    const retryBtn = doc.getElementById("retry-ai-grade-btn");
+    assert.ok(retryBtn);
+
+    // Retry failing shows error toast and restores button
+    retryBtn.click();
+    await flushPromises();
+    assert.match(doc.getElementById("toast").textContent, /Retry failed/);
+    assert.equal(doc.getElementById("retry-ai-grade-btn").disabled, false);
+
+    // Retry grading with AI succeeds and shows green correct feedback!
+    doc.getElementById("retry-ai-grade-btn").click();
+    await flushPromises();
+    assert.ok(doc.querySelector(".feedback-box").classList.contains("is-correct"));
+    assert.match(doc.querySelector(".feedback-box").textContent, /Tradução correta/);
+
+    // Cover "(em branco)" branch on retry
+    doc.getElementById("ai-answer-input")?.remove?.();
+    const { doc: doc2, context: ctx2 } = mountApp({
+      "POST /api/ai-practice/start": () => ({
+        ok: true,
+        status: 200,
+        json: {
+          session_id: "ais_b",
+          mode: "smart_mix",
+          topics: [],
+          meta: { provider: "openrouter", model: "m" },
+          questions: [{ id: "qb", type: "translate_pt_en", prompt_pt: "P", sentence_pt: "S" }],
+        },
+      }),
+      "POST /api/ai-practice/ais_b/answer": () => ({
+        ok: true,
+        status: 200,
+        json: { is_correct: null, needs_ai_review: true, explanation: "e", correct_answer: "a", source: "deterministic_fallback" },
+      }),
+    });
+    await flushPromises();
+    doc2.getElementById("start-ai-practice-btn").click();
+    await flushPromises();
+    doc2.getElementById("submit-ai-btn").click();
+    await flushPromises();
+    doc2.getElementById("retry-ai-grade-btn").click();
+    await flushPromises();
+    assert.ok(ctx2);
+  });
 });

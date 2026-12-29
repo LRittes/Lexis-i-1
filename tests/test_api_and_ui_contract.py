@@ -861,3 +861,48 @@ class TestSettingsAndExport:
         assert extra_fo.status_code == 200
         assert extra_fo.get_json()["failover_used"] is True
         assert any(i["source"] == "failover" for i in client.get("/api/logs?level=info").get_json()["items"])
+
+    def test_translate_pt_en_fallback_skips_srs_and_excludes_from_error_tags(self, tmp_path):
+        import httpx
+        from tutor.ai_client import AIClient
+
+        client = _client(tmp_path)
+        app = client.application
+        store = app.config["STORAGE"]
+        store.set_settings(primary_provider="openrouter", openrouter_api_key="sk-down", ai_enabled=True)
+        app.config["AI_CLIENT_FACTORY"] = lambda cfg: AIClient(
+            api_key=cfg["api_key"],
+            provider=cfg["ai_provider"],
+            model=cfg["ai_model"],
+            transport=httpx.MockTransport(lambda req: httpx.Response(429, json={"error": {"message": "429"}})),
+        )
+        ai_sid = store.create_ai_practice_session(
+            None,
+            [
+                {
+                    "id": "aiq_tr",
+                    "type": "translate_pt_en",
+                    "prompt_pt": "Traduza para o inglês:",
+                    "sentence_pt": "Nós estamos na faculdade.",
+                    "expected_answer": "We are at college.",
+                    "full_sentence": "We are at college.",
+                    "explanation_pt": "O pronome 'We' exige 'are'.",
+                    "grammar_tags": ["to_be"],
+                }
+            ],
+            {},
+        )
+        res = client.post(
+            f"/api/ai-practice/{ai_sid}/answer",
+            json={"question_id": "aiq_tr", "answer": "We are at the university"},
+        )
+        assert res.status_code == 200
+        body = res.get_json()
+        assert body["is_correct"] is None
+        assert body["needs_ai_review"] is True
+        assert body["added_to_srs"] is False
+        assert store.get_all_srs_cards() == []
+
+        comp = client.post(f"/api/ai-practice/{ai_sid}/complete").get_json()
+        assert comp["error_tags"] == []
+        assert comp["correct_count"] == 0

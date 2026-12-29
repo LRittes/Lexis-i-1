@@ -1190,6 +1190,11 @@ textarea {
   cursor: pointer;
 }
 
+.feedback-box.is-pending {
+  background: #fffbeb;
+  border-left-color: #d97706;
+}
+
 .diagnostic-item {
   padding: 1.15rem 0;
   border-bottom: 1px solid var(--border);

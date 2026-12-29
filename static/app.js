@@ -1432,6 +1432,7 @@ function renderAIPracticeView() {
 
   let feedbackHtml = "";
   if (resp) {
+    const isPending = Boolean(resp.needs_ai_review);
     const isFallback = resp.source === "deterministic_fallback";
     const srcText =
       resp.source === "openrouter"
@@ -1442,12 +1443,19 @@ function renderAIPracticeView() {
     const logsLinkHtml = isFallback
       ? ` <button type="button" class="log-link-btn" data-open-logs>Ver Logs</button>`
       : "";
+    const statusClass = isPending ? "is-pending" : resp.is_correct ? "is-correct" : "is-wrong";
+    const statusTitle = isPending
+      ? "IA indisponível."
+      : resp.is_correct
+      ? "Correto."
+      : "Incorreto.";
     feedbackHtml = `
-      <div class="feedback-box ${resp.is_correct ? "is-correct" : "is-wrong"}">
-        <p><strong>${resp.is_correct ? "Correto." : "Incorreto."}</strong> <span class="small muted">(${esc(srcText)}${resp.used_hint ? ", com dica" : ""}${resp.added_to_srs ? ", enviado ao SRS" : ""})</span>${logsLinkHtml}</p>
+      <div class="feedback-box ${statusClass}">
+        <p><strong>${statusTitle}</strong> <span class="small muted">(${esc(srcText)}${resp.used_hint ? ", com dica" : ""}${resp.added_to_srs ? ", enviado ao SRS" : ""})</span>${logsLinkHtml}</p>
         <p class="small">${esc(resp.explanation)}</p>
         ${!resp.is_correct ? `<p class="small"><strong>Resposta de referência:</strong> ${esc(resp.correct_answer)}</p>` : ""}
         ${resp.b2_rewrite ? `<div class="writing-part small"><strong>Versão nível B2:</strong> ${esc(resp.b2_rewrite)}</div>` : ""}
+        ${isPending ? `<div class="action-row" style="margin-top:0.65rem;"><button type="button" class="btn-secondary btn-compact" id="retry-ai-grade-btn">Tentar corrigir com IA novamente</button></div>` : ""}
       </div>`;
   }
 
@@ -1579,28 +1587,55 @@ function renderAIPracticeView() {
         showErrorToast(err, { title: "Erro ao corrigir questão" });
       }
     });
-  } else if (isLast) {
-    document.getElementById("complete-ai-btn").addEventListener("click", async () => {
-      try {
-        const summary = await api(`/api/ai-practice/${P.session_id}/complete`, { method: "POST" });
-        P.summary = summary;
-        await refreshCoreState();
-        renderAIPracticeView();
-      } catch (err) {
-        showErrorToast(err);
-      }
-    });
   } else {
-    document.getElementById("next-ai-btn").addEventListener("click", () => {
-      P.currentIndex += 1;
-      const nextQ = P.questions[P.currentIndex];
-      const nextQDiff = getItemDifficulty(P, nextQ.id);
-      state.builderSelected =
-        nextQ.type === "sentence_order" && nextQDiff === "easy"
-          ? buildStarterSelection(nextQ.tokens, nextQ.starter_tokens)
-          : [];
-      renderAIPracticeView();
-    });
+    const retryBtn = document.getElementById("retry-ai-grade-btn");
+    if (retryBtn) {
+      retryBtn.addEventListener("click", async () => {
+        retryBtn.disabled = true;
+        retryBtn.textContent = "Corrigindo...";
+        try {
+          const usedHint = Boolean(P.hints?.[q.id]);
+          const result = await api(`/api/ai-practice/${P.session_id}/answer`, {
+            method: "POST",
+            body: JSON.stringify({
+              question_id: q.id,
+              answer: resp.submitted === "(em branco)" ? "" : resp.submitted,
+              difficulty: qDiff,
+              used_hint: usedHint,
+            }),
+          });
+          P.responses[q.id] = { ...result, submitted: resp.submitted, used_hint: usedHint };
+          renderAIPracticeView();
+        } catch (err) {
+          retryBtn.disabled = false;
+          retryBtn.textContent = "Tentar corrigir com IA novamente";
+          showErrorToast(err, { title: "Erro ao corrigir questão" });
+        }
+      });
+    }
+    if (isLast) {
+      document.getElementById("complete-ai-btn").addEventListener("click", async () => {
+        try {
+          const summary = await api(`/api/ai-practice/${P.session_id}/complete`, { method: "POST" });
+          P.summary = summary;
+          await refreshCoreState();
+          renderAIPracticeView();
+        } catch (err) {
+          showErrorToast(err);
+        }
+      });
+    } else {
+      document.getElementById("next-ai-btn").addEventListener("click", () => {
+        P.currentIndex += 1;
+        const nextQ = P.questions[P.currentIndex];
+        const nextQDiff = getItemDifficulty(P, nextQ.id);
+        state.builderSelected =
+          nextQ.type === "sentence_order" && nextQDiff === "easy"
+            ? buildStarterSelection(nextQ.tokens, nextQ.starter_tokens)
+            : [];
+        renderAIPracticeView();
+      });
+    }
   }
 }
 

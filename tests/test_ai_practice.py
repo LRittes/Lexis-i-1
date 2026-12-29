@@ -662,3 +662,36 @@ class TestAIPracticeAPIContract:
 
         assert "Revise" in build_practice_hint({"type": "unknown_type", "explanation_pt": ""})
         assert "Dica" in build_practice_hint({"type": "unknown_type", "explanation_pt": "Dica direta. Extra."})
+
+    def test_translate_pt_en_fallback_does_not_mark_valid_synonym_wrong(self):
+        """Regression test for 'We are at the university' vs 'We are at college.' under AI fallback."""
+        from tutor.ai_practice import grade_ai_practice_answer
+
+        client = AIClient(
+            api_key="sk-fail",
+            provider="openrouter",
+            transport=httpx.MockTransport(lambda req: httpx.Response(429, json={"error": {"message": "429"}})),
+        )
+        q = {
+            "id": "aiq_tr",
+            "type": "translate_pt_en",
+            "prompt_pt": "Traduza para o inglês:",
+            "sentence_pt": "Nós estamos na faculdade.",
+            "expected_answer": "We are at college.",
+            "full_sentence": "We are at college.",
+            "explanation_pt": "O pronome 'We' exige a forma 'are'.",
+            "grammar_tags": ["to_be"],
+        }
+        # Exact match still succeeds
+        exact = grade_ai_practice_answer(client, q, "we are at college", "A2")
+        assert exact["is_correct"] is True
+        assert exact.get("needs_ai_review") is not True
+
+        # Non-exact translation when AI is down -> pending review, NOT marked wrong!
+        alt = grade_ai_practice_answer(client, q, "We are at the university", "A2")
+        assert alt["source"] == "deterministic_fallback"
+        assert alt["is_correct"] is None
+        assert alt["needs_ai_review"] is True
+        assert alt["error_tag"] == ""
+        assert "indisponível" in alt["explanation"].lower()
+        assert "at college" in alt["correct_answer"].lower()
