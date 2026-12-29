@@ -18,8 +18,12 @@ class TestCIWorkflowContract:
             if line.strip() and not line.strip().startswith("#")
         ]
         joined = "\n".join(lines)
-        for pkg in ("flask", "httpx", "pillow", "pytest", "pytest-cov"):
+        for pkg in ("flask", "httpx", "pillow", "pytest", "pytest-cov", "pyyaml"):
             assert pkg in joined, f"Missing dependency '{pkg}' in requirements.txt"
+        # httpx pulls modern anyio whose pytest plugin requires _pytest.scope (pytest >= 7)
+        assert "pytest==6." not in joined, "pytest 6.x lacks _pytest.scope required by anyio's pytest plugin"
+        assert "pytest>=8" in joined, "Pin pytest>=8 for clean CI compatibility with anyio and pytest-cov"
+        assert "pytest-cov>=5" in joined or "pytest-cov>=6" in joined
 
     def test_ci_workflow_defines_backend_frontend_and_visual_jobs(self):
         assert WORKFLOW_PATH.exists(), ".github/workflows/ci.yml must exist"
