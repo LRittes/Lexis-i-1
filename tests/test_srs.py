@@ -86,6 +86,28 @@ class TestSRSScheduling:
         assert easy_next.ease_factor < hard_next.ease_factor
         assert easy_next.ease_factor == 2.52
 
+    def test_used_hint_reduces_srs_interval_and_ease_and_stacks_with_easy(self):
+        base_card = SRSCard(
+            item_key="vocab:delay",
+            item_type="vocab",
+            prompt="delay",
+            answer="atrasar",
+            interval_days=7,
+            ease_factor=2.5,
+            repetitions=3,
+            lapses=0,
+            due_at=BASE_TIME.isoformat(),
+        )
+        hard_no_hint = schedule_review(base_card, is_correct=True, now=BASE_TIME, difficulty="hard", used_hint=False)
+        hard_hint = schedule_review(base_card, is_correct=True, now=BASE_TIME, difficulty="hard", used_hint=True)
+        easy_hint = schedule_review(base_card, is_correct=True, now=BASE_TIME, difficulty="easy", used_hint=True)
+
+        assert hard_no_hint.interval_days == 14
+        assert hard_hint.interval_days == 7
+        assert hard_hint.ease_factor == 2.52
+        assert easy_hint.interval_days == 4
+        assert easy_hint.ease_factor == 2.5
+
 
 class TestGetDueCards:
     def test_returns_only_due_cards_sorted_oldest_first(self):

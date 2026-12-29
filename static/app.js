@@ -1536,11 +1536,12 @@ function renderAIPracticeView() {
       btn.disabled = true;
       btn.textContent = "Corrigindo...";
       try {
+        const usedHint = Boolean(P.hints?.[q.id]);
         const result = await api(`/api/ai-practice/${P.session_id}/answer`, {
           method: "POST",
-          body: JSON.stringify({ question_id: q.id, answer, difficulty: qDiff }),
+          body: JSON.stringify({ question_id: q.id, answer, difficulty: qDiff, used_hint: usedHint }),
         });
-        P.responses[q.id] = { ...result, submitted: answer || "(em branco)", used_hint: Boolean(P.hints?.[q.id]) };
+        P.responses[q.id] = { ...result, submitted: answer || "(em branco)", used_hint: usedHint };
         if (P.drafts) delete P.drafts[q.id];
         if (result.failover_used) {
           showToast(`Chave primária atingiu limite. Corrigido via ${result.source === "gemini" ? "Gemini" : "OpenRouter"}.`);

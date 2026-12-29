@@ -699,3 +699,52 @@ class TestSettingsAndExport:
         rev = client.post("/api/reviews/answer", json={"item_key": "vocab:test", "is_correct": True, "difficulty": "easy"})
         assert rev.status_code == 200
         assert rev.get_json()["card"]["interval_days"] == 7
+
+    def test_used_hint_enqueues_short_srs_review_on_ai_practice_and_scales_review_interval(self, tmp_path):
+        client = _client(tmp_path)
+        store = client.application.config["STORAGE"]
+        ai_sid = store.create_ai_practice_session(
+            None,
+            [
+                {
+                    "id": "aiq_hint_srs",
+                    "type": "fill_blank",
+                    "prompt_pt": "Complete:",
+                    "sentence": "She ___ daily.",
+                    "expected_answer": "works",
+                    "full_sentence": "She works daily.",
+                    "grammar_tags": ["he_she_it"],
+                }
+            ],
+            {},
+        )
+        ans = client.post(
+            f"/api/ai-practice/{ai_sid}/answer",
+            json={"question_id": "aiq_hint_srs", "answer": "works", "difficulty": "hard", "used_hint": True},
+        )
+        assert ans.status_code == 200
+        body = ans.get_json()
+        assert body["is_correct"] is True
+        assert body["used_hint"] is True
+        assert body["added_to_srs"] is True
+
+        # Both easy + used_hint on correct answer lowers initial ease factor to 2.35
+        ans_both = client.post(
+            f"/api/ai-practice/{ai_sid}/answer",
+            json={"question_id": "aiq_hint_srs", "answer": "works", "difficulty": "easy", "used_hint": True},
+        )
+        assert ans_both.status_code == 200
+        card = store.get_srs_card(f"error:ai:{ai_sid[:8]}:aiq_hint_srs")
+        assert card.ease_factor == 2.35
+
+        from datetime import datetime, timezone
+        from tutor.models import SRSCard
+
+        due_now = datetime.now(timezone.utc).isoformat()
+        store.upsert_srs_card(SRSCard("vocab:hint", "vocab", "hint", "dica", 7, 2.5, 3, 0, due_now))
+        rev = client.post(
+            "/api/reviews/answer",
+            json={"item_key": "vocab:hint", "is_correct": True, "difficulty": "easy", "used_hint": True},
+        )
+        assert rev.status_code == 200
+        assert rev.get_json()["card"]["interval_days"] == 4

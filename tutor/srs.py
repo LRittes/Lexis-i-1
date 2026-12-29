@@ -22,6 +22,7 @@ def schedule_review(
     is_correct: bool,
     now: Optional[datetime] = None,
     difficulty: str = "hard",
+    used_hint: bool = False,
 ) -> SRSCard:
     """Update an SRS card interval, ease factor, repetitions, lapses, and due date."""
     current = _ensure_utc(now)
@@ -33,11 +34,17 @@ def schedule_review(
             interval = BASE_INTERVALS[reps - 1]
         else:
             interval = max(BASE_INTERVALS[-1], round(card.interval_days * card.ease_factor))
+        multiplier = 1.0
+        ease_delta = 0.05
         if is_easy:
-            interval = max(1, round(interval * 0.5))
-            ease = min(3.0, round(card.ease_factor + 0.02, 2))
-        else:
-            ease = min(3.0, card.ease_factor + 0.05)
+            multiplier *= 0.5
+            ease_delta -= 0.03
+        if used_hint:
+            multiplier *= 0.5
+            ease_delta -= 0.03
+        if multiplier < 1.0:
+            interval = max(1, round(interval * multiplier))
+        ease = min(3.0, round(card.ease_factor + max(0.0, ease_delta), 2))
         lapses = card.lapses
     else:
         reps = 0

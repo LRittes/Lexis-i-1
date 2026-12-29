@@ -733,7 +733,8 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
 
         added_to_srs = False
         difficulty = "easy" if str(body.get("difficulty") or "hard").strip().lower() == "easy" else "hard"
-        if not graded["is_correct"] or difficulty == "easy":
+        used_hint = bool(body.get("used_hint"))
+        if not graded["is_correct"] or difficulty == "easy" or used_hint:
             due_tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
             prompt_text = (
                 question.get("sentence_pt")
@@ -742,6 +743,12 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
                 or question["prompt_pt"]
             )
             item_key = f"error:ai:{session_id[:8]}:{qid}"
+            if not graded["is_correct"]:
+                ease_init = 2.3
+            elif difficulty == "easy" and used_hint:
+                ease_init = 2.35
+            else:
+                ease_init = 2.4
             store.upsert_srs_card(
                 SRSCard(
                     item_key=item_key,
@@ -749,7 +756,7 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
                     prompt=f"{question['prompt_pt']} ({prompt_text})",
                     answer=graded["correct_answer"],
                     interval_days=1,
-                    ease_factor=2.3 if not graded["is_correct"] else 2.4,
+                    ease_factor=ease_init,
                     repetitions=0,
                     lapses=1 if not graded["is_correct"] else 0,
                     due_at=due_tomorrow,
@@ -763,6 +770,7 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
             "user_answer": user_answer,
             "added_to_srs": added_to_srs,
             "difficulty": difficulty,
+            "used_hint": used_hint,
         }
         store.record_ai_practice_answer(session_id, qid, stored_entry, increment_srs=added_to_srs)
         return jsonify(stored_entry)
@@ -808,10 +816,11 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
         item_key = str(body.get("item_key") or "")
         is_correct = bool(body.get("is_correct"))
         difficulty = "easy" if str(body.get("difficulty") or "hard").strip().lower() == "easy" else "hard"
+        used_hint = bool(body.get("used_hint"))
         card = store.get_srs_card(item_key)
         if not card:
             return jsonify({"error": "Cartao nao encontrado."}), 404
-        updated = schedule_review(card, is_correct=is_correct, difficulty=difficulty)
+        updated = schedule_review(card, is_correct=is_correct, difficulty=difficulty, used_hint=used_hint)
         store.upsert_srs_card(updated)
         store.record_study_day()
         return jsonify({"card": updated.to_dict()})

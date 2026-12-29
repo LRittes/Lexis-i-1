@@ -1780,10 +1780,21 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     assert.match(doc.getElementById("toast").textContent, /Hint boom/);
     context.fetch = doc.defaultView.fetch = origFetch;
 
-    // Submit answer with hint displays hint note
+    // Submit answer with hint displays hint note and sends used_hint=true
     vm.runInContext('state.activeAIPractice.hints = { aiq_ord: "Comece com: She reads." }; renderAIPracticeView();', context);
+    let capturedAnswerBody = null;
+    const prevFetch = doc.defaultView.fetch;
+    context.fetch = doc.defaultView.fetch = async (url, opts) => {
+      if (String(url).endsWith("/answer")) {
+        capturedAnswerBody = JSON.parse(opts.body);
+      }
+      return prevFetch(url, opts);
+    };
     doc.getElementById("submit-ai-btn").click();
     await flushPromises();
+    context.fetch = doc.defaultView.fetch = prevFetch;
+    assert.equal(capturedAnswerBody.used_hint, true);
+    assert.equal(capturedAnswerBody.difficulty, "easy");
     assert.match(doc.querySelector(".feedback-box").textContent, /dica/i);
 
     // Lesson sentence_order: switching to EASY also pre-fills first 2 starter words
