@@ -628,3 +628,35 @@ class TestSettingsAndExport:
         assert extra.get_json()["source"] == "openrouter"
         wm = client.get("/api/settings").get_json()["working_models"]
         assert wm["openrouter"] == ["google/gemini-2.0-flash-001", "openai/gpt-4o-mini"]
+
+    def test_lesson_sentence_order_exposes_starter_tokens_and_ai_hint_endpoint_works(self, tmp_path):
+        client = _client(tmp_path)
+        lesson = client.post("/api/lessons/g01_pronouns_be/start").get_json()
+        order_exercises = [ex for ex in lesson["exercises"] if ex["type"] == "sentence_order"]
+        assert order_exercises, "Expected at least one sentence_order exercise in g01"
+        assert len(order_exercises[0]["starter_tokens"]) == 2
+
+        store = client.application.config["STORAGE"]
+        ai_sid = store.create_ai_practice_session(
+            None,
+            [
+                {
+                    "id": "aiq_1",
+                    "type": "sentence_order",
+                    "prompt_pt": "Ordene:",
+                    "tokens": ["daily.", "reads", "She"],
+                    "expected_answer": "She reads daily.",
+                    "full_sentence": "She reads daily.",
+                    "grammar_tags": ["word_order"],
+                }
+            ],
+            {},
+        )
+        assert client.post("/api/ai-practice/missing/hint", json={"question_id": "aiq_1"}).status_code == 404
+        assert client.post(f"/api/ai-practice/{ai_sid}/hint", json={"question_id": "missing"}).status_code == 404
+        res = client.post(f"/api/ai-practice/{ai_sid}/hint", json={"question_id": "aiq_1"})
+        assert res.status_code == 200
+        data = res.get_json()
+        assert data["question_id"] == "aiq_1"
+        assert data["used_hint"] is True
+        assert "She" in data["hint"]

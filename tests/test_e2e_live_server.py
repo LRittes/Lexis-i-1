@@ -379,6 +379,12 @@ class TestE2ELiveServer:
             sid = start["session_id"]
 
             # 6. Submit 2 wrong and 8 right answers over TCP
+            # Verify AI practice hint endpoint works before answering
+            hint_res = http.post(f"/api/ai-practice/{sid}/hint", json={"question_id": start["questions"][0]["id"]})
+            assert hint_res.status_code == 200
+            assert hint_res.json()["used_hint"] is True
+            assert hint_res.json()["hint"]
+
             for i, q in enumerate(start["questions"]):
                 ans = "WRONG_ANSWER" if i < 2 else "valid english response"
                 res = http.post(f"/api/ai-practice/{sid}/answer", json={"question_id": q["id"], "answer": ans}).json()

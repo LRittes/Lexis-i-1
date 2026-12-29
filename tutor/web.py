@@ -8,6 +8,7 @@ from flask import Flask, jsonify, render_template, request
 
 from tutor.ai_client import AIClient, DEFAULT_GEMINI_MODEL, DEFAULT_OPENROUTER_MODEL, FailoverAIClient
 from tutor.ai_practice import (
+    build_practice_hint,
     build_practice_scope,
     generate_practice_batch,
     grade_ai_practice_answer,
@@ -695,6 +696,18 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
                 "questions": public_questions,
             }
         )
+
+    @app.post("/api/ai-practice/<session_id>/hint")
+    def api_ai_practice_hint(session_id: str):
+        sess = store.get_ai_practice_session(session_id)
+        if not sess:
+            return jsonify({"error": "Sessao de pratica com IA nao encontrada."}), 404
+        body = request.get_json(silent=True) or {}
+        qid = str(body.get("question_id") or "")
+        question = next((q for q in sess["questions"] if q["id"] == qid), None)
+        if not question:
+            return jsonify({"error": "Questao nao encontrada."}), 404
+        return jsonify({"question_id": qid, "hint": build_practice_hint(question), "used_hint": True})
 
     @app.post("/api/ai-practice/<session_id>/answer")
     def api_ai_practice_answer(session_id: str):

@@ -1672,4 +1672,189 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     );
     assert.equal(doc.getElementById("working-models-wrap").hidden, true);
   });
+
+  it("shows hints on AI practice and pre-fills first 2 starter words in easy sentence_order mode", async () => {
+    const { doc, context } = mountApp({
+      "POST /api/ai-practice/start": () => ({
+        ok: true,
+        status: 200,
+        json: {
+          session_id: "ais_hint",
+          mode: "smart_mix",
+          topics: [],
+          meta: { provider: "openrouter", model: "m" },
+          questions: [
+            {
+              id: "aiq_ord",
+              type: "sentence_order",
+              prompt_pt: "Ordene:",
+              prompt_hard_pt: "Ordene as palavras:",
+              tokens: ["book.", "reads", "a", "She"],
+              starter_tokens: ["She", "reads"],
+            },
+          ],
+        },
+      }),
+      "POST /api/ai-practice/ais_hint/hint": () => ({
+        ok: true,
+        status: 200,
+        json: { question_id: "aiq_ord", hint: "Comece com: She reads.", used_hint: true },
+      }),
+      "POST /api/ai-practice/ais_hint/answer": () => ({
+        ok: true,
+        status: 200,
+        json: { is_correct: true, explanation: "OK", correct_answer: "She reads a book.", source: "openrouter" },
+      }),
+      "POST /api/lessons/g02_present_simple_3rd/start": () => ({
+        ok: true,
+        status: 200,
+        json: {
+          session_id: "ls_ord",
+          topic: { id: "g02_present_simple_3rd", title: "T", toefl_link: "L", explanation: "E", toefl_tip: "Tip" },
+          recycled_labels: [],
+          examples: [],
+          exercises: [
+            {
+              id: "ex_ord",
+              type: "sentence_order",
+              prompt: "Ordene:",
+              prompt_hard: "Ordene as palavras:",
+              tokens: ["daily.", "reads", "She"],
+              starter_tokens: ["She", "reads"],
+            },
+          ],
+        },
+      }),
+    });
+    await flushPromises();
+
+    // Default is HARD -> builder starts empty
+    doc.getElementById("start-ai-practice-btn").click();
+    await flushPromises();
+    assert.equal(doc.querySelectorAll("[data-ai-remove]").length, 0);
+
+    // Toggle to EASY -> auto-places first 2 starter words into builder zone!
+    doc.querySelector('[data-set-difficulty="easy"]').click();
+    const placedAI = [...doc.querySelectorAll("[data-ai-remove]")].map((el) => el.textContent);
+    assert.deepEqual(placedAI, ["She", "reads"]);
+
+    // Toggle back to HARD -> clears auto-placed starters
+    doc.querySelector('[data-set-difficulty="hard"]').click();
+    assert.equal(doc.querySelectorAll("[data-ai-remove]").length, 0);
+
+    // Click Ver dica in AI practice -> displays hint box and disables button
+    const aiHintBtn = doc.getElementById("hint-ai-btn");
+    assert.ok(aiHintBtn);
+    aiHintBtn.click();
+    await flushPromises();
+    assert.match(doc.querySelector(".hint-box").textContent, /Comece com: She reads/);
+    assert.equal(doc.getElementById("hint-ai-btn").disabled, true);
+
+    // Hint success with P.hints initially null (covers initialization branch)
+    vm.runInContext("state.activeAIPractice.hints = null; renderAIPracticeView();", context);
+    doc.getElementById("hint-ai-btn").click();
+    await flushPromises();
+    assert.match(doc.querySelector(".hint-box").textContent, /Comece com: She reads/);
+
+    // Hint error branch + cross-realm helper check
+    const origFetch = doc.defaultView.fetch;
+    context.fetch = doc.defaultView.fetch = async (url, opts) => {
+      if (String(url).endsWith("/hint")) {
+        return { ok: false, status: 500, json: async () => ({ error: "Hint boom" }) };
+      }
+      return origFetch(url, opts);
+    };
+    vm.runInContext("state.activeAIPractice.hints = null; renderAIPracticeView();", context);
+    doc.getElementById("hint-ai-btn").click();
+    await flushPromises();
+    assert.match(doc.getElementById("toast").textContent, /Hint boom/);
+    context.fetch = doc.defaultView.fetch = origFetch;
+
+    // Submit answer with hint displays hint note
+    vm.runInContext('state.activeAIPractice.hints = { aiq_ord: "Comece com: She reads." }; renderAIPracticeView();', context);
+    doc.getElementById("submit-ai-btn").click();
+    await flushPromises();
+    assert.match(doc.querySelector(".feedback-box").textContent, /dica/i);
+
+    // Lesson sentence_order: switching to EASY also pre-fills first 2 starter words
+    doc.getElementById("exit-ai-btn").click();
+    await flushPromises();
+    doc.getElementById("start-next-btn").click();
+    await flushPromises();
+    assert.equal(doc.querySelectorAll("[data-builder-remove]").length, 0);
+    doc.querySelector('[data-lesson-difficulty="easy"]').click();
+    const placedLesson = [...doc.querySelectorAll("[data-builder-remove]")].map((el) => el.textContent);
+    assert.deepEqual(placedLesson, ["She", "reads"]);
+    doc.querySelector('[data-lesson-difficulty="hard"]').click();
+    assert.equal(doc.querySelectorAll("[data-builder-remove]").length, 0);
+
+    // Starting directly in EASY mode pre-fills starters on both AI practice and lessons
+    vm.runInContext('state.practiceDifficulty = "easy";', context);
+    await vm.runInContext('startAIPractice()', context);
+    await flushPromises();
+    assert.deepEqual(
+      [...doc.querySelectorAll("[data-ai-remove]")].map((el) => el.textContent),
+      ["She", "reads"]
+    );
+    await vm.runInContext('startLesson("g02_present_simple_3rd")', context);
+    await flushPromises();
+    assert.deepEqual(
+      [...doc.querySelectorAll("[data-builder-remove]")].map((el) => el.textContent),
+      ["She", "reads"]
+    );
+
+    // Advancing via next-ai-btn / next-ex-btn to an EASY sentence_order pre-fills starters
+    vm.runInContext(`
+      state.view = "ai_practice";
+      state.activeAIPractice = {
+        session_id: "ais_n",
+        mode: "smart_mix",
+        topics: [],
+        meta: { provider: "openrouter", model: "m" },
+        currentIndex: 0,
+        difficulties: { q2: "easy" },
+        hints: {},
+        responses: { q1: { is_correct: true, explanation: "ok", correct_answer: "x", source: "openrouter", submitted: "x" } },
+        questions: [
+          { id: "q1", type: "fill_blank", prompt_pt: "P", sentence: "S" },
+          { id: "q2", type: "sentence_order", prompt_pt: "Ordene:", tokens: ["daily.", "reads", "She"], starter_tokens: ["She", "reads"] }
+        ]
+      };
+      renderAIPracticeView();
+    `, context);
+    doc.getElementById("next-ai-btn").click();
+    assert.deepEqual(
+      [...doc.querySelectorAll("[data-ai-remove]")].map((el) => el.textContent),
+      ["She", "reads"]
+    );
+
+    vm.runInContext(`
+      state.view = "lesson";
+      state.activeLesson = {
+        session_id: "ls_n",
+        topic: { id: "g02", title: "T", toefl_link: "L", explanation: "E", toefl_tip: "Tip" },
+        recycled_labels: [],
+        examples: [],
+        currentIndex: 0,
+        difficulties: { e2: "easy" },
+        hints: {},
+        responses: { e1: { is_correct: true, used_hint: false, explanation: "ok", correct_answer: "x", submitted: "x" } },
+        exercises: [
+          { id: "e1", type: "fill_blank", prompt: "P", sentence: "S" },
+          { id: "e2", type: "sentence_order", prompt: "Ordene:", tokens: ["daily.", "reads", "She"], starter_tokens: ["She", "reads"] }
+        ]
+      };
+      renderLessonView();
+    `, context);
+    doc.getElementById("next-ex-btn").click();
+    assert.deepEqual(
+      [...doc.querySelectorAll("[data-builder-remove]")].map((el) => el.textContent),
+      ["She", "reads"]
+    );
+
+    // Helper direct branch coverage for buildStarterSelection
+    const caseInsensitive = vm.runInContext('buildStarterSelection(["she", "reads"], ["She", "missing"])', context);
+    assert.equal(caseInsensitive.length, 1);
+    assert.equal(vm.runInContext('buildStarterSelection(null, null)', context).length, 0);
+  });
 });

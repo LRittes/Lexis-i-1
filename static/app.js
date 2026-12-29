@@ -163,6 +163,25 @@ function getDisplayPrompt(item, difficulty, fallbackKey = "prompt_pt") {
   return item[fallbackKey] || "";
 }
 
+function buildStarterSelection(tokens, starterTokens) {
+  if (!Array.isArray(tokens) || !Array.isArray(starterTokens)) return [];
+  const used = new Set();
+  const picked = [];
+  for (const starter of starterTokens.slice(0, 2)) {
+    let idx = tokens.findIndex((t, i) => !used.has(i) && t === starter);
+    if (idx === -1) {
+      idx = tokens.findIndex(
+        (t, i) => !used.has(i) && String(t).toLowerCase() === String(starter).toLowerCase()
+      );
+    }
+    if (idx !== -1) {
+      used.add(idx);
+      picked.push({ idx, text: tokens[idx] });
+    }
+  }
+  return picked;
+}
+
 function renderGenerationStatusHtml(settings, elapsedSec = 0, count = state.aiPracticeCount) {
   const info = getActiveAIMethodInfo(settings);
   const label = count === 1 ? "frase" : "frases";
@@ -759,7 +778,12 @@ async function startLesson(topicId) {
       drafts: {},
       summary: null,
     };
-    state.builderSelected = [];
+    const firstEx = data.exercises?.[0];
+    const firstExDiff = state.practiceDifficulty === "easy" ? "easy" : "hard";
+    state.builderSelected =
+      firstEx && firstEx.type === "sentence_order" && firstExDiff === "easy"
+        ? buildStarterSelection(firstEx.tokens, firstEx.starter_tokens)
+        : [];
     state.extraExample = null;
     state.view = "lesson";
     updateHeaderMeta();
@@ -1207,11 +1231,17 @@ async function startAIPractice(topicId = null, count = null) {
       ...data,
       currentIndex: 0,
       responses: {},
+      hints: {},
       difficulties: {},
       drafts: {},
       summary: null,
     };
-    state.builderSelected = [];
+    const firstQ = data.questions?.[0];
+    const firstQDiff = state.practiceDifficulty === "easy" ? "easy" : "hard";
+    state.builderSelected =
+      firstQ && firstQ.type === "sentence_order" && firstQDiff === "easy"
+        ? buildStarterSelection(firstQ.tokens, firstQ.starter_tokens)
+        : [];
     state.view = "ai_practice";
     updateHeaderMeta();
     if (data.meta?.failover_used) {
@@ -1321,6 +1351,7 @@ function renderAIPracticeView() {
 
   const q = P.questions[P.currentIndex];
   const resp = P.responses[q.id] || null;
+  const hint = P.hints?.[q.id] || null;
   const qDiff = getItemDifficulty(P, q.id);
   const isEasy = qDiff !== "hard";
   const showBaseWord = Boolean(q.base_word && (isEasy || resp));
@@ -1390,7 +1421,7 @@ function renderAIPracticeView() {
         : "fallback determinístico";
     feedbackHtml = `
       <div class="feedback-box ${resp.is_correct ? "is-correct" : "is-wrong"}">
-        <p><strong>${resp.is_correct ? "Correto." : "Incorreto."}</strong> <span class="small muted">(Correção: ${esc(srcText)}${resp.added_to_srs ? ", enviado ao SRS" : ""})</span></p>
+        <p><strong>${resp.is_correct ? "Correto." : "Incorreto."}</strong> <span class="small muted">(Correção: ${esc(srcText)}${resp.used_hint ? ", com dica" : ""}${resp.added_to_srs ? ", enviado ao SRS" : ""})</span></p>
         <p class="small">${esc(resp.explanation)}</p>
         ${!resp.is_correct ? `<p class="small"><strong>Resposta de referência:</strong> ${esc(resp.correct_answer)}</p>` : ""}
         ${resp.b2_rewrite ? `<div class="writing-part small"><strong>Versão nível B2:</strong> ${esc(resp.b2_rewrite)}</div>` : ""}
@@ -1421,11 +1452,13 @@ function renderAIPracticeView() {
       </div>
       <p>${esc(qPrompt)}</p>
       ${inputHtml}
+      ${hint ? `<div class="hint-box"><strong>Dica:</strong> ${esc(hint)}</div>` : ""}
       ${feedbackHtml}
       <div class="action-row">
         ${
           !resp
-            ? `<button type="button" class="btn-primary" id="submit-ai-btn">Corrigir com IA</button>`
+            ? `<button type="button" class="btn-primary" id="submit-ai-btn">Corrigir com IA</button>
+               <button type="button" class="btn-quiet" id="hint-ai-btn" ${hint ? "disabled" : ""}>Ver dica</button>`
             : isLast
             ? `<button type="button" class="btn-primary" id="complete-ai-btn">Finalizar bateria</button>`
             : `<button type="button" class="btn-primary" id="next-ai-btn">Próxima questão</button>`
@@ -1443,6 +1476,10 @@ function renderAIPracticeView() {
       const curInput = document.getElementById("ai-answer-input");
       if (curInput) P.drafts[q.id] = curInput.value;
       P.difficulties[q.id] = nextDiff;
+      if (!resp && q.type === "sentence_order") {
+        state.builderSelected =
+          nextDiff === "easy" ? buildStarterSelection(q.tokens, q.starter_tokens) : [];
+      }
       renderAIPracticeView();
     });
   });
@@ -1476,6 +1513,20 @@ function renderAIPracticeView() {
       });
     }
 
+    document.getElementById("hint-ai-btn").addEventListener("click", async () => {
+      try {
+        const res = await api(`/api/ai-practice/${P.session_id}/hint`, {
+          method: "POST",
+          body: JSON.stringify({ question_id: q.id }),
+        });
+        if (!P.hints) P.hints = {};
+        P.hints[q.id] = res.hint;
+        renderAIPracticeView();
+      } catch (err) {
+        showErrorToast(err);
+      }
+    });
+
     document.getElementById("submit-ai-btn").addEventListener("click", async () => {
       const btn = document.getElementById("submit-ai-btn");
       const answer =
@@ -1489,7 +1540,7 @@ function renderAIPracticeView() {
           method: "POST",
           body: JSON.stringify({ question_id: q.id, answer }),
         });
-        P.responses[q.id] = { ...result, submitted: answer || "(em branco)" };
+        P.responses[q.id] = { ...result, submitted: answer || "(em branco)", used_hint: Boolean(P.hints?.[q.id]) };
         if (P.drafts) delete P.drafts[q.id];
         if (result.failover_used) {
           showToast(`Chave primária atingiu limite. Corrigido via ${result.source === "gemini" ? "Gemini" : "OpenRouter"}.`);
@@ -1515,7 +1566,12 @@ function renderAIPracticeView() {
   } else {
     document.getElementById("next-ai-btn").addEventListener("click", () => {
       P.currentIndex += 1;
-      state.builderSelected = [];
+      const nextQ = P.questions[P.currentIndex];
+      const nextQDiff = getItemDifficulty(P, nextQ.id);
+      state.builderSelected =
+        nextQ.type === "sentence_order" && nextQDiff === "easy"
+          ? buildStarterSelection(nextQ.tokens, nextQ.starter_tokens)
+          : [];
       renderAIPracticeView();
     });
   }
@@ -1725,6 +1781,10 @@ function renderLessonView() {
       const curInput = document.getElementById("exercise-answer-input");
       if (curInput) L.drafts[ex.id] = curInput.value;
       L.difficulties[ex.id] = nextDiff;
+      if (!resp && ex.type === "sentence_order") {
+        state.builderSelected =
+          nextDiff === "easy" ? buildStarterSelection(ex.tokens, ex.starter_tokens) : [];
+      }
       renderLessonView();
     });
   });
@@ -1821,7 +1881,12 @@ function renderLessonView() {
   } else {
     document.getElementById("next-ex-btn").addEventListener("click", () => {
       L.currentIndex += 1;
-      state.builderSelected = [];
+      const nextEx = L.exercises[L.currentIndex];
+      const nextExDiff = getItemDifficulty(L, nextEx.id);
+      state.builderSelected =
+        nextEx.type === "sentence_order" && nextExDiff === "easy"
+          ? buildStarterSelection(nextEx.tokens, nextEx.starter_tokens)
+          : [];
       renderLessonView();
     });
   }

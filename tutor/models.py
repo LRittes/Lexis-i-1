@@ -118,6 +118,11 @@ class Exercise:
         prompt_hard_pt = hard_prompts_pt.get(self.type, self.prompt_pt)
         prompt_hard_en = hard_prompts_en.get(self.type, self.prompt_en)
         prompt_hard = prompt_hard_en if language_mode == "bilingual_en_primary" else prompt_hard_pt
+        starter_tokens: List[str] = (
+            self.expected_answer.split()[:2]
+            if self.type == "sentence_order" and (self.expected_answer or "").strip()
+            else []
+        )
         return {
             "id": self.id,
             "type": self.type,
@@ -130,6 +135,7 @@ class Exercise:
             "sentence": self.sentence,
             "grammar_tags": self.grammar_tags,
             "tokens": self.tokens,
+            "starter_tokens": starter_tokens,
             "prefix": self.prefix,
             "base_word": base_word,
             "target_word": self.target_word,

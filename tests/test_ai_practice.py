@@ -603,3 +603,62 @@ class TestAIPracticeAPIContract:
         state = client.get("/api/state").get_json()
         assert state["profile"]["streak_days"] >= 1
         assert state["mastered_topics_count"] == 0
+
+    def test_starter_tokens_and_build_practice_hint_for_all_types(self):
+        from tutor.ai_practice import build_practice_hint, to_public_practice_question
+
+        order_q = {
+            "id": "q_ord",
+            "type": "sentence_order",
+            "prompt_pt": "Ordene:",
+            "tokens": ["daily.", "reads", "She"],
+            "expected_answer": "She reads daily.",
+            "full_sentence": "She reads daily.",
+            "grammar_tags": ["word_order"],
+        }
+        pub = to_public_practice_question(order_q, {"she", "read", "daily"})
+        assert pub["starter_tokens"] == ["She", "reads"]
+        assert "She" in build_practice_hint(order_q)
+
+        fill_q = {
+            "type": "fill_blank",
+            "expected_answer": "works",
+            "base_word": "work",
+            "grammar_tags": ["he_she_it"],
+        }
+        assert "work" in build_practice_hint(fill_q)
+        assert "w" in build_practice_hint({"type": "fill_blank", "expected_answer": "works"})
+        assert "t" in build_practice_hint({"type": "fill_blank", "expected_answer": "two words"})
+
+        comp_q = {
+            "type": "complete_word",
+            "prefix": "che",
+            "base_word": "check",
+            "expected_answer": "checks",
+        }
+        comp_hint = build_practice_hint(comp_q)
+        assert "check" in comp_hint
+        assert "3" in comp_hint
+        assert "0" in build_practice_hint({"type": "complete_word", "prefix": "che", "expected_answer": ""})
+
+        err_q = {
+            "type": "error_correction",
+            "explanation_pt": "Verifique a terceira pessoa. Depois revise.",
+            "grammar_tags": ["he_she_it"],
+        }
+        assert "Verifique a terceira pessoa" in build_practice_hint(err_q)
+        assert "concordância" in build_practice_hint({"type": "error_correction"}).lower()
+
+        trans_q = {
+            "type": "translate_pt_en",
+            "expected_answer": "She reads every morning.",
+            "base_word": "read",
+        }
+        trans_hint = build_practice_hint(trans_q)
+        assert "She" in trans_hint
+        assert "read" in trans_hint
+        assert "4" in trans_hint
+        assert "She" in build_practice_hint({"type": "translate_pt_en", "expected_answer": "She reads."})
+
+        assert "Revise" in build_practice_hint({"type": "unknown_type", "explanation_pt": ""})
+        assert "Dica" in build_practice_hint({"type": "unknown_type", "explanation_pt": "Dica direta. Extra."})

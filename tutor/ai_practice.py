@@ -311,6 +311,43 @@ def generate_practice_batch(
     return accepted, meta
 
 
+def build_practice_hint(question: Dict[str, Any]) -> str:
+    """Return a concise Portuguese hint without exposing the full answer verbatim."""
+    qtype = question.get("type", "")
+    expected = str(question.get("expected_answer") or question.get("full_sentence") or "").strip()
+    base_word = _resolve_base_word(question)
+    if qtype == "fill_blank":
+        if base_word:
+            return f"Use a forma adequada da palavra base '{base_word}' ({len(expected)} letras)."
+        first = expected[:1]
+        return f"A palavra começa com '{first}' e tem {len(expected)} letras."
+    if qtype == "complete_word":
+        prefix = str(question.get("prefix") or "").strip()
+        missing = max(0, len(expected) - len(prefix))
+        if base_word:
+            return f"Palavra base: '{base_word}'. Faltam {missing} letra(s) após '{prefix}'."
+        return f"Faltam {missing} letra(s) após '{prefix}'."
+    if qtype == "sentence_order":
+        words = expected.split()
+        starter = " ".join(words[:2])
+        return f"A frase tem {len(words)} palavra(s) e começa com: {starter}."
+    if qtype == "error_correction":
+        exp = str(question.get("explanation_pt") or "").strip()
+        if exp:
+            return exp.split(".")[0].strip() + "."
+        return "Verifique concordância verbal, tempo verbal e ortografia."
+    if qtype == "translate_pt_en":
+        words = expected.split()
+        first = words[0] if words else ""
+        if base_word:
+            return f"Comece com '{first}' ({len(words)} palavras) e use a forma adequada de '{base_word}'."
+        return f"Comece com '{first}' ({len(words)} palavras)."
+    exp = str(question.get("explanation_pt") or "").strip()
+    if exp:
+        return exp.split(".")[0].strip() + "."
+    return "Revise a estrutura gramatical principal desta questão."
+
+
 def to_public_practice_question(
     question: Dict[str, Any],
     known_words: Set[str],
@@ -318,6 +355,8 @@ def to_public_practice_question(
 ) -> Dict[str, Any]:
     """Strip expected answers and attach i+1 clickable token analysis for English sentences."""
     qtype = question["type"]
+    expected = str(question.get("expected_answer") or question.get("full_sentence") or "").strip()
+    starter_tokens = expected.split()[:2] if qtype == "sentence_order" and expected else []
     public: Dict[str, Any] = {
         "id": question["id"],
         "type": qtype,
@@ -327,6 +366,7 @@ def to_public_practice_question(
         "sentence": question.get("sentence", ""),
         "sentence_pt": question.get("sentence_pt", ""),
         "tokens": question.get("tokens", []),
+        "starter_tokens": starter_tokens,
         "prefix": question.get("prefix", ""),
         "base_word": _resolve_base_word(question),
         "grammar_tags": question.get("grammar_tags", []),
