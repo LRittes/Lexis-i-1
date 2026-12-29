@@ -732,7 +732,8 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
             )
 
         added_to_srs = False
-        if not graded["is_correct"]:
+        difficulty = "easy" if str(body.get("difficulty") or "hard").strip().lower() == "easy" else "hard"
+        if not graded["is_correct"] or difficulty == "easy":
             due_tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
             prompt_text = (
                 question.get("sentence_pt")
@@ -744,20 +745,25 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
             store.upsert_srs_card(
                 SRSCard(
                     item_key=item_key,
-                    item_type="error",
+                    item_type="error" if not graded["is_correct"] else "review",
                     prompt=f"{question['prompt_pt']} ({prompt_text})",
                     answer=graded["correct_answer"],
                     interval_days=1,
-                    ease_factor=2.3,
+                    ease_factor=2.3 if not graded["is_correct"] else 2.4,
                     repetitions=0,
-                    lapses=1,
+                    lapses=1 if not graded["is_correct"] else 0,
                     due_at=due_tomorrow,
                     context_sentence=question.get("full_sentence") or "",
                 )
             )
             added_to_srs = True
 
-        stored_entry = {**graded, "user_answer": user_answer, "added_to_srs": added_to_srs}
+        stored_entry = {
+            **graded,
+            "user_answer": user_answer,
+            "added_to_srs": added_to_srs,
+            "difficulty": difficulty,
+        }
         store.record_ai_practice_answer(session_id, qid, stored_entry, increment_srs=added_to_srs)
         return jsonify(stored_entry)
 
@@ -801,10 +807,11 @@ def create_app(db_path: Optional[Union[str, Path]] = None) -> Flask:
         body = request.get_json(silent=True) or {}
         item_key = str(body.get("item_key") or "")
         is_correct = bool(body.get("is_correct"))
+        difficulty = "easy" if str(body.get("difficulty") or "hard").strip().lower() == "easy" else "hard"
         card = store.get_srs_card(item_key)
         if not card:
             return jsonify({"error": "Cartao nao encontrado."}), 404
-        updated = schedule_review(card, is_correct=is_correct)
+        updated = schedule_review(card, is_correct=is_correct, difficulty=difficulty)
         store.upsert_srs_card(updated)
         store.record_study_day()
         return jsonify({"card": updated.to_dict()})

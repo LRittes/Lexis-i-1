@@ -152,7 +152,7 @@ function renderDifficultyToggleHtml(current, attrName) {
   return `
     <div class="difficulty-segmented" role="group" aria-label="Nível da questão">
       <button type="button" class="difficulty-btn ${isEasy ? "is-active" : ""}" ${attrName}="easy" aria-pressed="${isEasy ? "true" : "false"}">Fácil</button>
-      <button type="button" class="difficulty-btn ${!isEasy ? "is-active" : ""}" ${attrName}="hard" aria-pressed="${!isEasy ? "true" : "false"}">Difícil</button>
+      <button type="button" class="difficulty-btn ${!isEasy ? "is-active" : ""}" ${attrName}="hard" aria-pressed="${!isEasy ? "true" : "false"}" ${isEasy ? 'disabled aria-disabled="true" title="Não é possível voltar para difícil após usar o modo fácil."' : ""}>Difícil</button>
     </div>`;
 }
 
@@ -1471,14 +1471,14 @@ function renderAIPracticeView() {
   rootEl.querySelectorAll("[data-set-difficulty]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const nextDiff = btn.getAttribute("data-set-difficulty") === "hard" ? "hard" : "easy";
+      if (getItemDifficulty(P, q.id) === "easy" && nextDiff === "hard") return;
       if (!P.difficulties) P.difficulties = {};
       if (!P.drafts) P.drafts = {};
       const curInput = document.getElementById("ai-answer-input");
       if (curInput) P.drafts[q.id] = curInput.value;
       P.difficulties[q.id] = nextDiff;
-      if (!resp && q.type === "sentence_order") {
-        state.builderSelected =
-          nextDiff === "easy" ? buildStarterSelection(q.tokens, q.starter_tokens) : [];
+      if (!resp && q.type === "sentence_order" && nextDiff === "easy") {
+        state.builderSelected = buildStarterSelection(q.tokens, q.starter_tokens);
       }
       renderAIPracticeView();
     });
@@ -1538,7 +1538,7 @@ function renderAIPracticeView() {
       try {
         const result = await api(`/api/ai-practice/${P.session_id}/answer`, {
           method: "POST",
-          body: JSON.stringify({ question_id: q.id, answer }),
+          body: JSON.stringify({ question_id: q.id, answer, difficulty: qDiff }),
         });
         P.responses[q.id] = { ...result, submitted: answer || "(em branco)", used_hint: Boolean(P.hints?.[q.id]) };
         if (P.drafts) delete P.drafts[q.id];
@@ -1776,14 +1776,14 @@ function renderLessonView() {
   rootEl.querySelectorAll("[data-lesson-difficulty]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const nextDiff = btn.getAttribute("data-lesson-difficulty") === "hard" ? "hard" : "easy";
+      if (getItemDifficulty(L, ex.id) === "easy" && nextDiff === "hard") return;
       if (!L.difficulties) L.difficulties = {};
       if (!L.drafts) L.drafts = {};
       const curInput = document.getElementById("exercise-answer-input");
       if (curInput) L.drafts[ex.id] = curInput.value;
       L.difficulties[ex.id] = nextDiff;
-      if (!resp && ex.type === "sentence_order") {
-        state.builderSelected =
-          nextDiff === "easy" ? buildStarterSelection(ex.tokens, ex.starter_tokens) : [];
+      if (!resp && ex.type === "sentence_order" && nextDiff === "easy") {
+        state.builderSelected = buildStarterSelection(ex.tokens, ex.starter_tokens);
       }
       renderLessonView();
     });
@@ -1852,7 +1852,7 @@ function renderLessonView() {
       try {
         const result = await api(`/api/sessions/${L.session_id}/answer`, {
           method: "POST",
-          body: JSON.stringify({ exercise_id: ex.id, answer }),
+          body: JSON.stringify({ exercise_id: ex.id, answer, difficulty: exDiff }),
         });
         L.responses[ex.id] = { ...result, submitted: answer || "(em branco)" };
         if (result.remedial_exercise) {

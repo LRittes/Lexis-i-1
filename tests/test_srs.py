@@ -66,6 +66,26 @@ class TestSRSScheduling:
         updated = schedule_review(card, is_correct=False, now=BASE_TIME)
         assert updated.ease_factor == 1.3
 
+    def test_easy_difficulty_schedules_shorter_interval_and_smaller_ease_gain(self):
+        base_card = SRSCard(
+            item_key="vocab:schedule",
+            item_type="vocab",
+            prompt="schedule",
+            answer="agenda",
+            interval_days=7,
+            ease_factor=2.5,
+            repetitions=3,
+            lapses=0,
+            due_at=BASE_TIME.isoformat(),
+        )
+        hard_next = schedule_review(base_card, is_correct=True, now=BASE_TIME, difficulty="hard")
+        easy_next = schedule_review(base_card, is_correct=True, now=BASE_TIME, difficulty="easy")
+        assert hard_next.interval_days == 14
+        assert easy_next.interval_days < hard_next.interval_days
+        assert easy_next.interval_days == 7
+        assert easy_next.ease_factor < hard_next.ease_factor
+        assert easy_next.ease_factor == 2.52
+
 
 class TestGetDueCards:
     def test_returns_only_due_cards_sorted_oldest_first(self):

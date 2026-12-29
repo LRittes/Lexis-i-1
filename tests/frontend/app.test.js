@@ -373,9 +373,12 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     assert.match(doc.querySelector("[data-base-word-hint]").textContent, /check/);
     assert.equal(doc.getElementById("ai-answer-input").value, "cks");
 
-    // Toggle back to HARD hides base_word again
-    doc.querySelector('[data-set-difficulty="hard"]').click();
-    assert.equal(doc.querySelector("[data-base-word-hint]"), null);
+    // Toggle back to HARD is locked once EASY was selected on this question!
+    const hardBtn = doc.querySelector('[data-set-difficulty="hard"]');
+    assert.equal(hardBtn.disabled, true);
+    hardBtn.click();
+    assert.ok(doc.querySelector("[data-base-word-hint]"));
+    assert.equal(doc.querySelector('[data-set-difficulty="easy"]').getAttribute("aria-pressed"), "true");
   });
 
   it("handles full AI practice flow, summary controls, and error popup with Ver mais + copy", async () => {
@@ -1254,8 +1257,8 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     await vm.runInContext('startAIPractice(null, null)', context);
     await flushPromises();
     // AI practice q1 unknown_type + failover toast + toggle difficulty with empty P.difficulties/P.drafts
-    vm.runInContext('state.activeAIPractice.difficulties = null; state.activeAIPractice.drafts = null; renderAIPracticeView();', context);
-    doc.querySelector('[data-set-difficulty="hard"]').click();
+    vm.runInContext('state.practiceDifficulty = "hard"; state.activeAIPractice.difficulties = null; state.activeAIPractice.drafts = null; renderAIPracticeView();', context);
+    doc.querySelector('[data-set-difficulty="easy"]').click();
     doc.getElementById("submit-ai-btn").click();
     await flushPromises();
     doc.getElementById("next-ai-btn").click();
@@ -1738,9 +1741,16 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     const placedAI = [...doc.querySelectorAll("[data-ai-remove]")].map((el) => el.textContent);
     assert.deepEqual(placedAI, ["She", "reads"]);
 
-    // Toggle back to HARD -> clears auto-placed starters
-    doc.querySelector('[data-set-difficulty="hard"]').click();
-    assert.equal(doc.querySelectorAll("[data-ai-remove]").length, 0);
+    // Once switched to EASY, HARD stays disabled and starter words remain placed!
+    const aiHardBtn = doc.querySelector('[data-set-difficulty="hard"]');
+    assert.equal(aiHardBtn.disabled, true);
+    // Even if forced via DOM (removing disabled), JS guard still refuses easy -> hard!
+    aiHardBtn.removeAttribute("disabled");
+    aiHardBtn.click();
+    assert.deepEqual(
+      [...doc.querySelectorAll("[data-ai-remove]")].map((el) => el.textContent),
+      ["She", "reads"]
+    );
 
     // Click Ver dica in AI practice -> displays hint box and disables button
     const aiHintBtn = doc.getElementById("hint-ai-btn");
@@ -1785,8 +1795,15 @@ describe("Lexis i+1 frontend (static/app.js)", () => {
     doc.querySelector('[data-lesson-difficulty="easy"]').click();
     const placedLesson = [...doc.querySelectorAll("[data-builder-remove]")].map((el) => el.textContent);
     assert.deepEqual(placedLesson, ["She", "reads"]);
-    doc.querySelector('[data-lesson-difficulty="hard"]').click();
-    assert.equal(doc.querySelectorAll("[data-builder-remove]").length, 0);
+    const lessonHardBtn = doc.querySelector('[data-lesson-difficulty="hard"]');
+    assert.equal(lessonHardBtn.disabled, true);
+    // Even if forced via DOM (removing disabled), JS guard still refuses easy -> hard!
+    lessonHardBtn.removeAttribute("disabled");
+    lessonHardBtn.click();
+    assert.deepEqual(
+      [...doc.querySelectorAll("[data-builder-remove]")].map((el) => el.textContent),
+      ["She", "reads"]
+    );
 
     // Starting directly in EASY mode pre-fills starters on both AI practice and lessons
     vm.runInContext('state.practiceDifficulty = "easy";', context);

@@ -1040,6 +1040,11 @@ textarea {
   margin-top: 0.45rem;
 }
 
+.difficulty-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .diagnostic-item {
   padding: 1.15rem 0;
   border-bottom: 1px solid var(--border);

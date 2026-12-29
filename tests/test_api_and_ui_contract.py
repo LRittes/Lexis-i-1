@@ -660,3 +660,42 @@ class TestSettingsAndExport:
         assert data["question_id"] == "aiq_1"
         assert data["used_hint"] is True
         assert "She" in data["hint"]
+
+    def test_easy_difficulty_records_short_srs_review_on_ai_practice_and_reviews_answer(self, tmp_path):
+        client = _client(tmp_path)
+        store = client.application.config["STORAGE"]
+        ai_sid = store.create_ai_practice_session(
+            None,
+            [
+                {
+                    "id": "aiq_easy",
+                    "type": "fill_blank",
+                    "prompt_pt": "Complete:",
+                    "sentence": "She ___ daily.",
+                    "expected_answer": "works",
+                    "full_sentence": "She works daily.",
+                    "grammar_tags": ["he_she_it"],
+                }
+            ],
+            {},
+        )
+        # Correct answer using EASY mode still enqueues a 1-day SRS review card
+        ans = client.post(
+            f"/api/ai-practice/{ai_sid}/answer",
+            json={"question_id": "aiq_easy", "answer": "works", "difficulty": "easy"},
+        )
+        assert ans.status_code == 200
+        body = ans.get_json()
+        assert body["is_correct"] is True
+        assert body["difficulty"] == "easy"
+        assert body["added_to_srs"] is True
+
+        # Reviewing a card with difficulty=easy uses shorter interval (7 vs 14 at rep 3 -> 4)
+        from datetime import datetime, timezone
+        from tutor.models import SRSCard
+
+        due_now = datetime.now(timezone.utc).isoformat()
+        store.upsert_srs_card(SRSCard("vocab:test", "vocab", "test", "teste", 7, 2.5, 3, 0, due_now))
+        rev = client.post("/api/reviews/answer", json={"item_key": "vocab:test", "is_correct": True, "difficulty": "easy"})
+        assert rev.status_code == 200
+        assert rev.get_json()["card"]["interval_days"] == 7

@@ -17,9 +17,15 @@ def _ensure_utc(dt: Optional[datetime]) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-def schedule_review(card: SRSCard, is_correct: bool, now: Optional[datetime] = None) -> SRSCard:
+def schedule_review(
+    card: SRSCard,
+    is_correct: bool,
+    now: Optional[datetime] = None,
+    difficulty: str = "hard",
+) -> SRSCard:
     """Update an SRS card interval, ease factor, repetitions, lapses, and due date."""
     current = _ensure_utc(now)
+    is_easy = str(difficulty or "hard").strip().lower() == "easy"
 
     if is_correct:
         reps = card.repetitions + 1
@@ -27,7 +33,11 @@ def schedule_review(card: SRSCard, is_correct: bool, now: Optional[datetime] = N
             interval = BASE_INTERVALS[reps - 1]
         else:
             interval = max(BASE_INTERVALS[-1], round(card.interval_days * card.ease_factor))
-        ease = min(3.0, card.ease_factor + 0.05)
+        if is_easy:
+            interval = max(1, round(interval * 0.5))
+            ease = min(3.0, round(card.ease_factor + 0.02, 2))
+        else:
+            ease = min(3.0, card.ease_factor + 0.05)
         lapses = card.lapses
     else:
         reps = 0
